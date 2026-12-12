@@ -35,6 +35,9 @@ private const val UPSERT_CHUNK = 500
 
 @Dao
 interface SourceDao {
+    /** Adopting playlist metadata must not overwrite a user's configured URL or other edits. */
+    @Query("UPDATE sources SET epgUrl = :url WHERE id = :id AND (epgUrl IS NULL OR TRIM(epgUrl) = '' OR epgUrl = :previous)")
+    suspend fun adoptDeclaredEpgUrl(id: Long, url: String, previous: String? = null)
     @Query("SELECT * FROM sources ORDER BY id")
     fun observeAll(): Flow<List<Source>>
 
@@ -316,6 +319,14 @@ data class CategoryChannelCount(val sourceId: Long, val categoryId: String, val 
 
 @Dao
 interface EpgFeedDao {
+    @Query("SELECT * FROM epg_feeds WHERE id = :id")
+    suspend fun byId(id: Long): EpgFeed?
+
+    @Query("UPDATE epg_feeds SET enabled=1 WHERE id=:id AND (enabled=1 OR (SELECT COUNT(*) FROM epg_feeds WHERE enabled=1)<3)")
+    suspend fun enableWithinLimit(id: Long): Int
+
+    @Query("UPDATE epg_feeds SET enabled=0, lastResult='Disabled to meet the three-source limit; saved listings retained. ' || lastResult WHERE enabled=1 AND id NOT IN (SELECT id FROM epg_feeds WHERE enabled=1 ORDER BY priority,id LIMIT 3)")
+    suspend fun enforceEnabledLimit(): Int
     @Query("SELECT * FROM epg_feeds ORDER BY builtIn DESC, id")
     fun observeAll(): Flow<List<EpgFeed>>
 
@@ -325,7 +336,7 @@ interface EpgFeedDao {
     @Query("SELECT * FROM epg_feeds WHERE enabled = 1")
     suspend fun enabled(): List<EpgFeed>
 
-    @Query("SELECT * FROM epg_feeds WHERE providerSourceId = :sourceId")
+    @Query("SELECT * FROM epg_feeds WHERE providerSourceId = :sourceId ORDER BY id LIMIT 1")
     suspend fun forProvider(sourceId: Long): EpgFeed?
 
     @Query("SELECT * FROM epg_feeds WHERE url = :url")
@@ -342,6 +353,12 @@ interface EpgFeedDao {
 
     @Query("UPDATE epg_feeds SET lastSyncMillis = :millis, lastResult = :result WHERE id = :id")
     suspend fun markSynced(id: Long, millis: Long, result: String)
+
+    @Query("UPDATE epg_feeds SET etag=:etag,lastModified=:modified,cacheCatalogue=:catalogue WHERE id=:id")
+    suspend fun setCacheHeaders(id:Long,etag:String?,modified:String?,catalogue:String?=null)
+
+    @Query("UPDATE epg_feeds SET priority=:priority WHERE id=:id")
+    suspend fun setPriority(id:Long,priority:Int)
 
     @Query("DELETE FROM epg_feeds WHERE id = :id")
     suspend fun delete(id: Long)
@@ -374,31 +391,70 @@ interface ProgrammeDao {
      */
     @Query(
         """
-        SELECT * FROM programmes
-        WHERE endUtcMillis > :fromUtcMillis
+        SELECT p.* FROM programmes p
+        WHERE p.endUtcMillis > :fromUtcMillis
           AND startUtcMillis < :toUtcMillis
+          AND p.feedId IN (SELECT id FROM epg_feeds WHERE enabled = 1)
         ORDER BY epgChannelId, startUtcMillis
         """
     )
     fun observeWindow(fromUtcMillis: Long, toUtcMillis: Long): Flow<List<Programme>>
 
+    // Subquery avoids SQLite's bind-variable limit and excludes unrelated feed channels.
+    @Query("""
+        SELECT p.* FROM programmes p
+        WHERE p.endUtcMillis > :fromUtcMillis AND p.startUtcMillis < :toUtcMillis
+          AND p.feedId IN (SELECT id FROM epg_feeds WHERE enabled=1)
+          AND p.epgChannelId IN (
+            SELECT epgOverrideId FROM channels WHERE epgOverrideId IS NOT NULL AND epgOverrideId != ''
+            UNION SELECT epgChannelId FROM channels WHERE epgOverrideId IS NULL OR epgOverrideId = ''
+            UNION SELECT matchedEpgId FROM channels WHERE epgOverrideId IS NULL OR epgOverrideId = ''
+          )
+        ORDER BY p.epgChannelId, p.startUtcMillis
+    """)
+    fun observeGuideWindow(fromUtcMillis: Long, toUtcMillis: Long): Flow<List<Programme>>
+
     /** What is on right now, for the channel list's "now playing" line. */
     @Query(
         """
-        SELECT * FROM programmes
-        WHERE startUtcMillis <= :nowUtcMillis AND endUtcMillis > :nowUtcMillis
+        SELECT p.* FROM programmes p
+        WHERE p.startUtcMillis <= :nowUtcMillis AND endUtcMillis > :nowUtcMillis
+          AND p.feedId IN (SELECT id FROM epg_feeds WHERE enabled = 1)
+            AND NOT EXISTS (
+                SELECT 1 FROM programmes better
+                JOIN epg_feeds bf ON bf.id=better.feedId AND bf.enabled=1
+                JOIN epg_feeds own ON own.id=p.feedId
+                WHERE better.epgChannelId=p.epgChannelId
+                  AND better.startUtcMillis<=:nowUtcMillis AND better.endUtcMillis>:nowUtcMillis
+                  AND (bf.priority<own.priority OR (bf.priority=own.priority AND bf.id<own.id))
+            )
         """
     )
     fun observeNow(nowUtcMillis: Long): Flow<List<Programme>>
 
     @Query(
         """
-        SELECT * FROM programmes
-        WHERE epgChannelId = :channelId AND endUtcMillis > :nowUtcMillis
+        SELECT p.* FROM programmes p
+        WHERE p.epgChannelId = :channelId AND endUtcMillis > :nowUtcMillis
+          AND p.feedId IN (SELECT id FROM epg_feeds WHERE enabled = 1)
+            AND NOT EXISTS (
+                SELECT 1 FROM programmes better
+                JOIN epg_feeds bf ON bf.id=better.feedId AND bf.enabled=1
+                JOIN epg_feeds own ON own.id=p.feedId
+                WHERE better.epgChannelId=p.epgChannelId
+                  AND better.startUtcMillis<p.endUtcMillis AND better.endUtcMillis>p.startUtcMillis
+                  AND (bf.priority<own.priority OR (bf.priority=own.priority AND bf.id<own.id))
+            )
         ORDER BY startUtcMillis LIMIT :limit
         """
     )
     suspend fun upcoming(channelId: String, nowUtcMillis: Long, limit: Int): List<Programme>
+
+    @Query("SELECT * FROM programmes WHERE epgChannelId=:channelId AND endUtcMillis>:now AND feedId IN (SELECT id FROM epg_feeds WHERE enabled=1) ORDER BY startUtcMillis LIMIT :limit")
+    suspend fun scheduleCandidates(channelId:String,now:Long,limit:Int):List<Programme>
+
+    @Query("SELECT COUNT(*) FROM programmes WHERE feedId=:feedId AND endUtcMillis>:now")
+    suspend fun countUpcomingForFeed(feedId:Long,now:Long):Int
 
     @Query("SELECT COUNT(*) FROM programmes WHERE feedId = :feedId")
     suspend fun countForFeed(feedId: Long): Int
@@ -407,7 +463,13 @@ interface ProgrammeDao {
     @Query("SELECT DISTINCT epgChannelId FROM programmes")
     suspend fun channelIdsWithProgrammes(): List<String>
 
-    @Upsert
+    /** Coverage must represent usable listings, not yesterday's rows or a disabled guide. */
+    @Query("SELECT DISTINCT epgChannelId FROM programmes WHERE endUtcMillis > :nowMillis AND feedId IN (SELECT id FROM epg_feeds WHERE enabled = 1)")
+    suspend fun channelIdsWithUpcoming(nowMillis: Long): List<String>
+
+    // XMLTV carries no database row ID. Replace by the unique feed/channel/start slot;
+    // Room's primary-key Upsert cannot update an existing slot when incoming id is zero.
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(programmes: List<Programme>)
 
     /** Housekeeping: drop anything that finished before the retention cut-off. */

@@ -23,10 +23,59 @@ import kotlinx.serialization.json.Json
  */
 class AppSettings private constructor(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs =
         context.applicationContext.getSharedPreferences("opentv_settings", Context.MODE_PRIVATE)
 
     private val addonJson = Json { ignoreUnknownKeys = true }
+
+    /** Stable persisted names; unknown values safely use the original presentation. */
+    enum class UiSize(val scale: Float, val label: String) {
+        REGULAR(1f, "100%"), NINETY(.97f, "90%"), SMALLER(.94f, "80%"),
+        COMPACT(.91f, "70%"), SIXTY(.88f, "60%"), DENSE(.85f, "50%")
+    }
+    enum class PosterOrientation(val label: String) { VERTICAL("Vertical (2:3)"), HORIZONTAL("Horizontal (16:9)") }
+    private val _uiSize = MutableStateFlow(runCatching { UiSize.valueOf(prefs.getString("ui_size", null).orEmpty()) }.getOrDefault(UiSize.REGULAR))
+    val uiSize = _uiSize.asStateFlow()
+    fun setUiSize(value: UiSize) { prefs.edit().putString("ui_size", value.name).apply(); _uiSize.value = value }
+    private val _showProgramPoster = MutableStateFlow(prefs.getBoolean("show_program_poster", true))
+    val showProgramPoster = _showProgramPoster.asStateFlow()
+    fun setShowProgramPoster(value: Boolean) {
+        if (_showProgramPoster.value == value) return
+        prefs.edit().putBoolean("show_program_poster", value).apply()
+        _showProgramPoster.value = value
+    }
+    private val _posterOrientation = MutableStateFlow(runCatching { PosterOrientation.valueOf(prefs.getString("poster_orientation", null).orEmpty()) }.getOrDefault(PosterOrientation.VERTICAL))
+    val posterOrientation = _posterOrientation.asStateFlow()
+    fun setPosterOrientation(value: PosterOrientation) { prefs.edit().putString("poster_orientation", value.name).apply(); _posterOrientation.value = value }
+
+    private val _zenoTheme = MutableStateFlow(runCatching {
+        ThemePreset.valueOf(prefs.getString("zeno_theme", null).orEmpty())
+    }.getOrDefault(ThemePreset.BLACK_PURPLE))
+    val zenoTheme = _zenoTheme.asStateFlow()
+    init { app.opentv.ui.theme.ThemeRuntime.select(_zenoTheme.value); LauncherIcons.apply(appContext, _zenoTheme.value) }
+    fun setZenoTheme(value: ThemePreset) {
+        prefs.edit().putString("zeno_theme",value.name).apply()
+        _zenoTheme.value=value
+        app.opentv.ui.theme.ThemeRuntime.select(value)
+        LauncherIcons.apply(appContext, value)
+    }
+
+
+    private val _channelSort = MutableStateFlow(runCatching { ChannelSort.valueOf(prefs.getString("channel_sort", null).orEmpty()) }.getOrDefault(ChannelSort.PLAYLIST))
+    val channelSort = _channelSort.asStateFlow()
+    fun setChannelSort(value: ChannelSort) { prefs.edit().putString("channel_sort", value.name).apply(); _channelSort.value=value }
+    data class ViewingStat(val last: Long, val count: Long)
+    private val _viewingStats = MutableStateFlow(prefs.all.keys.filter { it.startsWith("view_count_") }.mapNotNull { key ->
+        key.removePrefix("view_count_").toLongOrNull()?.let { id -> id to ViewingStat(prefs.getLong("view_last_$id",0),prefs.getLong(key,0)) }
+    }.toMap())
+    val viewingStats = _viewingStats.asStateFlow()
+    @Synchronized fun recordChannelViewed(id: Long, at: Long = System.currentTimeMillis()) {
+        val previous=_viewingStats.value[id]
+        val stat=ViewingStat(at,(previous?.count ?: 0)+1)
+        prefs.edit().putLong("view_count_$id",stat.count).putLong("view_last_$id",stat.last).apply()
+        _viewingStats.value=_viewingStats.value + (id to stat)
+    }
 
     /** How the app chooses light vs dark. TV defaults to dark under [ThemeMode.SYSTEM]. */
     enum class ThemeMode { SYSTEM, DARK, LIGHT }
@@ -140,7 +189,7 @@ class AppSettings private constructor(context: Context) {
     }
 
     /** Whether launching the app jumps straight back to the last channel you watched. */
-    private val _resumeLastChannel = MutableStateFlow(prefs.getBoolean(KEY_RESUME_LAST, false))
+    private val _resumeLastChannel = MutableStateFlow(prefs.getBoolean(KEY_RESUME_LAST, true))
     val resumeLastChannel: StateFlow<Boolean> = _resumeLastChannel.asStateFlow()
 
     fun setResumeLastChannel(enabled: Boolean) {
@@ -244,6 +293,20 @@ class AppSettings private constructor(context: Context) {
     }
 
     /** The last channel played, for boot-to-last-channel. Not a flow — only read once at launch. */
+    var savedGuideChannelId: Long
+        get() = prefs.getLong("guide_channel_id",0L)
+        set(value) { prefs.edit().putLong("guide_channel_id",value).apply() }
+    var savedGuideTime: Long
+        get() = prefs.getLong("guide_time_anchor",0L)
+        set(value) { prefs.edit().putLong("guide_time_anchor",value).apply() }
+    internal fun persistGuidePosition(channelId: Long, time: Long) {
+        if (savedGuideChannelId != channelId || savedGuideTime != time)
+            prefs.edit().putLong("guide_channel_id", channelId).putLong("guide_time_anchor", time).apply()
+    }
+    var lastSuccessfulChannelId: Long
+        get() = prefs.getLong("last_successful_channel",0L)
+        set(value) { prefs.edit().putLong("last_successful_channel",value).apply() }
+
     var lastChannelId: Long
         get() = prefs.getLong(KEY_LAST_CHANNEL, 0L)
         set(value) { prefs.edit().putLong(KEY_LAST_CHANNEL, value).apply() }
@@ -311,7 +374,7 @@ class AppSettings private constructor(context: Context) {
     val smbShare: StateFlow<String> = _smbShare.asStateFlow()
 
     /** Sub-folder within the share, e.g. `Recordings`. Blank = share root. */
-    private val _smbFolder = MutableStateFlow(prefs.getString(KEY_SMB_FOLDER, "OpenTV").orEmpty())
+    private val _smbFolder = MutableStateFlow(prefs.getString(KEY_SMB_FOLDER, "Zeno").orEmpty())
     val smbFolder: StateFlow<String> = _smbFolder.asStateFlow()
 
     private val _smbUser = MutableStateFlow(prefs.getString(KEY_SMB_USER, "").orEmpty())
@@ -382,14 +445,29 @@ class AppSettings private constructor(context: Context) {
      * credentials, used to fill in artwork/metadata a provider left blank. Blank = the TMDB
      * fallback is off. Each user brings their own key, so no single key carries everyone's traffic.
      */
-    private val _tmdbApiKey = MutableStateFlow(prefs.getString(KEY_TMDB_KEY, "").orEmpty())
+    private val credentialStore = CredentialStore(context.applicationContext)
+    private val _tmdbApiKey = MutableStateFlow(run {
+        val legacy=prefs.getString(KEY_TMDB_KEY, "").orEmpty()
+        val encrypted=credentialStore.read()
+        if(legacy.isNotBlank() && encrypted.isBlank()) {
+            if(credentialStore.save(legacy)) prefs.edit().remove(KEY_TMDB_KEY).apply()
+            legacy
+        } else { if(encrypted.isNotBlank()) prefs.edit().remove(KEY_TMDB_KEY).apply(); encrypted }
+    })
     val tmdbApiKey: StateFlow<String> = _tmdbApiKey.asStateFlow()
-
-    fun setTmdbApiKey(key: String) {
-        val trimmed = key.trim()
-        prefs.edit().putString(KEY_TMDB_KEY, trimmed).apply()
-        _tmdbApiKey.value = trimmed
+    fun setTmdbApiKey(key: String): Boolean {
+        val trimmed=key.trim()
+        if(!credentialStore.save(trimmed)) return false
+        prefs.edit().remove(KEY_TMDB_KEY).apply(); _tmdbApiKey.value=trimmed
+        return true
     }
+    private val _tmdbArtworkEnabled=MutableStateFlow(prefs.getBoolean("tmdb_artwork_enabled", true))
+    val tmdbArtworkEnabled: StateFlow<Boolean> = _tmdbArtworkEnabled.asStateFlow()
+    fun setTmdbArtworkEnabled(value: Boolean) { prefs.edit().putBoolean("tmdb_artwork_enabled",value).apply();_tmdbArtworkEnabled.value=value }
+    private val _tmdbAutomaticMatching=MutableStateFlow(prefs.getBoolean("tmdb_automatic_matching", true))
+    val tmdbAutomaticMatching: StateFlow<Boolean> = _tmdbAutomaticMatching.asStateFlow()
+    fun setTmdbAutomaticMatching(value: Boolean) { prefs.edit().putBoolean("tmdb_automatic_matching",value).apply();_tmdbAutomaticMatching.value=value }
+
 
     // ---- Stremio add-ons ---------------------------------------------------------------------
 

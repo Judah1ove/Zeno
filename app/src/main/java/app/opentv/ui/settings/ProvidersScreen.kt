@@ -5,6 +5,10 @@
  */
 package app.opentv.ui.settings
 
+import app.opentv.ui.theme.tvFocus
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.opentv.ui.theme.SettingsMetrics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.opentv.R
 import app.opentv.data.model.LiveStreamFormat
@@ -55,21 +60,21 @@ fun ProvidersScreen(
 ) {
     val ui by viewModel.ui.collectAsState()
     var pendingRemove by remember { mutableStateOf<Source?>(null) }
+    androidx.activity.compose.BackHandler(enabled = pendingRemove != null) { pendingRemove = null }
 
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.settings_providers_title), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onAddSource) { Text(stringResource(R.string.providers_add)) }
+            OutlinedButton(onClick = onAddSource, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.providers_add)) }
             Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         if (ui.sources.isEmpty()) {
             Text(
@@ -112,6 +117,14 @@ private fun ProviderRow(
     onConfirmRemove: () -> Unit,
     onSetLiveFormat: (LiveStreamFormat) -> Unit,
 ) {
+    val removeFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    var wasConfirming by remember { mutableStateOf(false) }
+    LaunchedEffect(confirming) {
+        androidx.compose.runtime.withFrameNanos { }
+        if (confirming) cancelFocus.requestFocus() else if (wasConfirming) removeFocus.requestFocus()
+        wasConfirming = confirming
+    }
     Card {
         Column(
             Modifier
@@ -135,11 +148,11 @@ private fun ProviderRow(
                         color = MaterialTheme.colorScheme.error,
                     )
                     Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = onConfirmRemove) { Text(stringResource(R.string.providers_yes_remove)) }
-                    TextButton(onClick = onCancelRemove) { Text(stringResource(R.string.common_cancel)) }
+                    TextButton(onClick = onConfirmRemove, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.providers_yes_remove)) }
+                    TextButton(onClick = onCancelRemove, modifier = Modifier.focusRequester(cancelFocus).tvFocus()) { Text(stringResource(R.string.common_cancel)) }
                 } else {
-                    TextButton(onClick = onEdit) { Text(stringResource(R.string.common_edit)) }
-                    TextButton(onClick = onAskRemove) { Text(stringResource(R.string.common_remove)) }
+                    TextButton(onClick = onEdit, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_edit)) }
+                    TextButton(onClick = onAskRemove, modifier = Modifier.focusRequester(removeFocus).tvFocus()) { Text(stringResource(R.string.common_remove)) }
                 }
             }
 
@@ -194,9 +207,9 @@ private fun StreamFormatSelector(
 @Composable
 private fun FormatSegment(label: String, selected: Boolean, onClick: () -> Unit) {
     if (selected) {
-        Button(onClick = onClick) { Text(label) }
+        Button(onClick = onClick, modifier = Modifier.tvFocus()) { Text(label) }
     } else {
-        OutlinedButton(onClick = onClick) { Text(label) }
+        OutlinedButton(onClick = onClick, modifier = Modifier.tvFocus()) { Text(label) }
     }
 }
 

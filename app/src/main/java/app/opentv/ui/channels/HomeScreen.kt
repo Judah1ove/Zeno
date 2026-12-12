@@ -5,7 +5,23 @@
  */
 package app.opentv.ui.channels
 
-import androidx.compose.animation.core.animateDpAsState
+
+import app.opentv.ui.theme.tvFocus
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,8 +45,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.focusProperties
+import app.opentv.ui.theme.tvFocus
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -67,6 +86,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import android.content.Intent
 import android.view.WindowManager
+import app.opentv.ui.theme.zenoMenuSurface
+import androidx.compose.ui.platform.testTag
 import android.widget.Toast
 import androidx.compose.ui.window.Dialog
 import app.opentv.R
@@ -78,6 +99,7 @@ import app.opentv.data.model.Channel
 import app.opentv.data.model.Programme
 import app.opentv.data.model.Reminder
 import app.opentv.data.model.shownName
+import app.opentv.data.artwork.artworkQuery
 import app.opentv.reminders.ReminderScheduler
 import app.opentv.player.PlaybackQueue
 import app.opentv.player.PlayerController
@@ -96,16 +118,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Live TV: a category rail on the left, the channel list on the right.
+ * Live TV: a controller-free preview above a full-width cable-style guide.
  *
- * The rail is vertical because provider category lists run to dozens of entries and a
- * horizontal chip row hides all but the first few — on a d-pad, anything you cannot see
- * you cannot reach. Favourites and All are pinned at the top.
- *
- * The list shows what is on *now* and *next* against every channel. That doubles as a
- * permanent, glanceable health indicator for the guide: when the EPG stops updating, these
- * lines say so honestly instead of going quietly stale.
+ * Categories and app destinations live in a temporary, focus-capturing slide-in panel.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun HomeScreen(
     isTelevision: Boolean,
@@ -115,43 +132,53 @@ fun HomeScreen(
     onAddSource: () -> Unit,
     onRefresh: () -> Unit,
     onPlayCatchup: (mediaKey: String, url: String, title: String, ua: String) -> Unit = { _, _, _, _ -> },
+    appActions: List<Pair<String, () -> Unit>> = emptyList(),
     viewModel: ChannelsViewModel = viewModel(),
+    onOpenSettings: () -> Unit = {},
+    onRequestExit: () -> Unit = {},
 ) {
+    val inputModeManager = androidx.compose.ui.platform.LocalInputModeManager.current
+    LaunchedEffect(isTelevision) {
+        if (isTelevision) inputModeManager.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+    }
     val context = LocalContext.current
     val graph = remember { ServiceLocator.get(context) }
     val settings = remember { graph.settings }
+    val liveSession: app.opentv.player.LivePlaybackSession = viewModel(viewModelStoreOwner = context.findActivity() as androidx.lifecycle.ViewModelStoreOwner)
+    LaunchedEffect(Unit) { liveSession.keepPlayingInSettings=false }
+    var focusEpoch by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val previewEnabled by settings.guidePreviewVideo.collectAsState()
     val channelLayout by settings.channelLayout.collectAsState()
 
     val categories by viewModel.visibleCategoryGroups.collectAsState()
-    val rows by viewModel.rows.collectAsState()
+    val guideModel by viewModel.guidePresentation.collectAsState()
+    val rows = guideModel?.rows.orEmpty()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
     val favouritesOnly by viewModel.favouritesOnly.collectAsState()
     val sources by viewModel.sources.collectAsState()
     val selectedSource by viewModel.selectedSource.collectAsState()
-    val windowStart by viewModel.windowStartMillis.collectAsState()
+    val windowStart = guideModel?.start ?: viewModel.windowStartMillis.value
     // How many days ahead the guide is scrolled (0 = live now). Drives the ‹ Today › nav.
     val guideDayOffset by viewModel.guideDayOffset.collectAsState()
+    val guideHourOffset by viewModel.guideHourOffset.collectAsState()
     // Tri-state: null = still checking the catalogue, true = channels on disk, false = confirmed
     // empty. Drives the choice between the loading spinner and a recoverable error below.
     val channelsPresent by viewModel.channelsPresent.collectAsState()
 
-    // Two separate ideas, on purpose:
-    //  - highlightedRow: where the d-pad is in the grid. Moves freely with up/down.
-    //  - selectedRow: what the preview pane plays. Only changes when you press OK, so scrolling
-    //    the list is calm and silent instead of re-tuning a stream on every keypress.
-    var highlightedRow by remember { mutableStateOf<ChannelsViewModel.Row?>(null) }
-    var selectedRow by remember { mutableStateOf<ChannelsViewModel.Row?>(null) }
+    // Browsing drives metadata only. LivePlaybackSession owns the selected playing channel.
+    // Read this stream in the preview pane only. Grid focus never invalidates the Home screen.
+    val highlight = remember { kotlinx.coroutines.flow.MutableStateFlow(GuideHighlight(null, null)) }
     val previewSound by settings.guidePreviewSound.collectAsState()
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     // Recording from the guide: what's capturing now, and a scope to kick a capture off.
-    val activeRecordings by graph.recordingRepository.observeActive().collectAsState(initial = emptyList())
+    val activeRecordings by remember { graph.recordingRepository.observeActive() }.collectAsState(initial = emptyList())
     val recordScope = rememberCoroutineScope()
     // The programme the user pressed OK on in the grid — drives the per-programme record menu.
     var recordTarget by remember { mutableStateOf<Pair<ChannelsViewModel.Row, Programme>?>(null) }
     // The channel whose OK menu (Watch / Record / Schedule) is open.
     var channelMenu by remember { mutableStateOf<ChannelsViewModel.Row?>(null) }
+    var contextOkHeld by remember { mutableStateOf(false) }
 
     // First time the user records or schedules while OpenTV isn't exempt from battery optimisation,
     // offer the exemption so the capture survives standby. Once per session; never blocks recording.
@@ -163,27 +190,32 @@ fun HomeScreen(
         }
     }
 
-    // ---- Category rail collapse (Change 2) ---------------------------------------------------
-    // The rail is full-width while focus is on it, then slides shut once focus moves into the
-    // guide (onFocusRow) so the grid gets the whole width. Pressing d-pad LEFT from the guide's
-    // leftmost (channel) column slides it back and drops focus on the selected category.
-    var railExpanded by remember { mutableStateOf(true) }
-    val railWidth by animateDpAsState(
-        targetValue = if (railExpanded) 240.dp else 0.dp,
-        label = "railWidth",
-    )
+    // The guide owns focus. The category popup temporarily captures it and restores it on close.
+    var railExpanded by remember { mutableStateOf(false) }
+    var showSort by remember { mutableStateOf(false) }
+    val channelSort by viewModel.channelSort.collectAsState()
+    val guideFocusRequester = remember { FocusRequester() }
+
+    val previewFocus = remember { FocusRequester() }
+    val emptyFocusRequester = remember { FocusRequester() }
     val railFocusRequester = remember { FocusRequester() }
-    // Set when LEFT reopens the rail; the effect waits for the rail to be laid out again before
-    // moving focus onto it — a just-revealed node isn't focusable on the very same frame.
-    var pendingRailFocus by remember { mutableStateOf(false) }
-    LaunchedEffect(pendingRailFocus) {
-        if (pendingRailFocus) {
-            delay(50)
-            // runCatching: if the selected category is scrolled out of the rail's list it may not
-            // be composed; a second LEFT press then still reaches the rail by ordinary navigation.
-            runCatching { railFocusRequester.requestFocus() }
-            pendingRailFocus = false
+    val railListState = rememberLazyListState()
+    var restoreGuideFocus by remember { mutableStateOf(false) }
+    val videoStage=app.opentv.ui.player.LocalLiveVideoStage.current
+    androidx.compose.runtime.SideEffect {videoStage?.previewVisible=previewEnabled && activeRecordings.isEmpty() && !railExpanded}
+    DisposableEffect(videoStage) {
+        onDispose {
+            // Keep the surface for the fullscreen handoff, but never leave it over VOD tabs.
+            if(!liveSession.fullscreen) videoStage?.previewVisible=false
         }
+    }
+    fun closeCategories() { railExpanded = false; restoreGuideFocus = true }
+    fun openCategories(): Boolean { railExpanded = true; return true }
+    LaunchedEffect(restoreGuideFocus) {
+        if (restoreGuideFocus) { focusEpoch++; restoreGuideFocus = false }
+    }
+    LaunchedEffect(rows.isNotEmpty()) {
+        if (rows.isEmpty()) { withFrameNanos { }; runCatching { emptyFocusRequester.requestFocus() } }
     }
 
     // Re-evaluate "now" once a minute so progress bars advance without leaving the screen.
@@ -197,25 +229,48 @@ fun HomeScreen(
 
     // Keep both valid as the list changes (e.g. switching category): stay on the same channel if
     // it's still present, otherwise fall back to the top of the new list.
-    LaunchedEffect(rows) {
-        highlightedRow = rows.firstOrNull { it.key == highlightedRow?.key } ?: rows.firstOrNull()
-        selectedRow = rows.firstOrNull { it.key == selectedRow?.key } ?: rows.firstOrNull()
+    var widenedForReturn by remember { mutableStateOf(false) }
+    LaunchedEffect(rows, windowStart) {
+        if (rows.isEmpty()) return@LaunchedEffect
+        if(liveSession.returnChannelId!=null) {
+            val liveNow=System.currentTimeMillis()
+            viewModel.guideToNow()
+            if(windowStart != liveNow-liveNow%1_800_000L) return@LaunchedEffect
+            viewModel.rememberGuideTime(liveNow)
+        }
+        val wanted = liveSession.returnChannelId ?: viewModel.guideFocusedChannelId
+        val returned = rows.firstOrNull { row -> row.variants.any { it.id == wanted } }
+        if (liveSession.returnChannelId != null && returned == null) {
+            if(!widenedForReturn && (viewModel.selectedCategory.value!=null || viewModel.selectedSource.value!=null || viewModel.favouritesOnly.value || viewModel.hasGuideSearch)) {
+                widenedForReturn=true
+                viewModel.selectCategory(null);viewModel.selectSource(null);viewModel.search("")
+                return@LaunchedEffect
+            }
+            // Removed/hidden channels cannot be focused. Keep the actual stream and
+            // show the first available guide row without silently tuning a substitute.
+            liveSession.returnChannelId=null
+            viewModel.guideFocusedChannelId=rows.first().primary.id
+            highlight.value = GuideHighlight(rows.first(), rows.first().now)
+            Toast.makeText(context,"The playing channel is unavailable in this guide. Playback is unchanged.",Toast.LENGTH_LONG).show()
+            focusEpoch++
+        }
+        val previousKey = highlight.value.row?.key
+        val highlighted = returned ?: rows.firstOrNull { it.key == previousKey } ?: rows.first()
+        if (previousKey != null && rows.none { it.key == previousKey }) focusEpoch++
+        val programme = highlighted.programmes.firstOrNull { it.startUtcMillis == viewModel.guideFocusedProgrammeStart }
+            ?: highlighted.now
+        highlight.value = GuideHighlight(highlighted, programme)
+        if (returned != null && liveSession.returnChannelId != null) {
+            viewModel.guideFocusedChannelId = wanted
+            viewModel.guideFocusedProgrammeStart = returned.now?.startUtcMillis
+            liveSession.returnChannelId = null
+            focusEpoch++
+        }
     }
 
-    // ---- Live preview player -----------------------------------------------------------------
-    // One muted player, reused. It only ever decodes while the guide is the foreground screen,
-    // and is stopped before any hand-off to full-screen, so the box never runs two decoders at
-    // once — the thing that used to lock up cheap sticks.
-    val previewScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
-    val previewController = remember {
-        PlayerController(context, previewScope, graph.httpClient, subtitlesEnabled = false, preview = true)
-            .also { it.player.volume = 0f }
-    }
+    val previewController = liveSession.controller
     DisposableEffect(Unit) {
-        onDispose {
-            previewController.release()
-            previewScope.cancel()
-        }
+        onDispose { liveSession.suspendGuide() }
     }
 
     // Watching a live channel while a recording runs opens a second stream on the same line — which
@@ -226,7 +281,9 @@ fun HomeScreen(
         PlaybackQueue.items = rows.map {
             PlaybackQueue.Item(it.primary.id, it.primary.shownName, it.primary.logoUrl, it.primary.number)
         }
-        previewController.stop()
+        liveSession.fullscreen = true
+        liveSession.keepPlayingInSettings=false
+        liveSession.clearExitGesture()
         onPlayChannel(channel)
     }
     fun requestLive(channel: Channel) {
@@ -238,10 +295,10 @@ fun HomeScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> screenResumed = true
+                Lifecycle.Event.ON_RESUME -> { screenResumed = true; focusEpoch++ }
                 Lifecycle.Event.ON_PAUSE -> {
                     screenResumed = false
-                    previewController.stop()
+                    liveSession.suspendGuide()
                 }
                 else -> Unit
             }
@@ -263,122 +320,68 @@ fun HomeScreen(
     }
 
     // Preview audio follows the setting; muted by default so browsing stays quiet.
-    LaunchedEffect(previewSound) {
-        previewController.player.volume = if (previewSound) 1f else 0f
+    LaunchedEffect(previewSound,previewController) {
+        if (!liveSession.fullscreen) liveSession.applyGuideSound(previewSound)
     }
 
-    // Tune the preview to the highlighted channel, so it follows the d-pad as you browse — the
-    // standard TV-guide behaviour. Debounced, so holding a direction doesn't re-tune every step.
-    // While a recording is running the preview is silenced entirely: on a single-connection line a
-    // muted preview is still a second stream, which fights the recording and risks a provider ban.
+    // Focus, category and EPG updates never tune or stop the selected stream.
+    // Only an explicit Watch/OK action enters PlayerScreen and calls session.tune.
     val recordingActive = activeRecordings.isNotEmpty()
-    LaunchedEffect(highlightedRow?.key, previewEnabled, screenResumed, recordingActive) {
-        val row = highlightedRow
-        if (!previewEnabled || !screenResumed || recordingActive || row == null) {
-            previewController.stop()
-            return@LaunchedEffect
+    LaunchedEffect(previewEnabled, screenResumed, recordingActive) {
+        when {
+            !previewEnabled || recordingActive -> liveSession.suspendGuide(force=true)
+            !screenResumed -> liveSession.suspendGuide()
+            else -> liveSession.resumeGuide()
         }
-        val channel = row.primary
-        val source = graph.sourceRepository.byId(channel.sourceId)
-        previewController.play(
-            PlayerController.Request(
-                url = channel.streamUrl,
-                title = channel.shownName,
-                userAgent = source?.userAgent ?: "OpenTV/0.1 (Android)",
-                isLive = true,
-            ),
-            debounce = true,
-        )
     }
 
-    Row(Modifier.fillMaxSize()) {
-
-        // ---- Category rail -----------------------------------------------------------------
-        // Width animates to 0 while focus is in the guide (see onFocusRow) so the grid gets the
-        // whole screen; d-pad LEFT from the guide's channel column slides it back (onExitLeft…).
-        Column(
-            Modifier
-                .width(railWidth)
-                .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.surface)
-                .clipToBounds()
-                .padding(vertical = 16.dp),
-        ) {
-            Text(
-                stringResource(R.string.nav_live_tv),
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-            Spacer(Modifier.height(12.dp))
-            // The top "Search channels" bar was removed — Search now lives in the global nav rail.
-
-            LazyColumn(
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                // Provider switch — only when there's more than one source. Lets the user keep
-                // several playlists and flip between them (cardiodoc's request); "All" folds them.
-                if (sources.size > 1) {
-                    item(key = "provider-header") {
-                        Text(
-                            stringResource(R.string.channels_manager_source_header),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+    fun backToPlayback() {
+        if(liveSession.consumeExitGesture(android.os.SystemClock.uptimeMillis())) onRequestExit()
+        else liveSession.playingChannel?.let { requestLive(it) } ?: onRequestExit()
+    }
+    fun openGuideSettings() {
+        liveSession.keepPlayingInSettings=true
+        liveSession.returnToGuide()
+        onOpenSettings()
+    }
+    androidx.activity.compose.BackHandler { backToPlayback() }
+    val backPress=remember { app.opentv.ui.player.RemoteOkPress() }
+    var backTimer by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    DisposableEffect(Unit) {onDispose {backTimer?.cancel();backPress.cancel()}}
+    BoxWithConstraints(Modifier.fillMaxSize().background(GuideStyle.backdrop)
+        .onPreviewKeyEvent { event ->
+            when {
+                event.key==Key.Back -> {
+                    if(event.type==KeyEventType.KeyDown && !backPress.isDown) {
+                        val start=event.nativeKeyEvent.eventTime;backPress.down(start)
+                        // Open on release so the popup cannot consume the held Back key-up.
+                    } else if(event.type==KeyEventType.KeyUp) {
+                        backTimer?.cancel()
+                        when(backPress.up(event.nativeKeyEvent.eventTime)) {
+                            app.opentv.ui.player.OkAction.SHORT -> backToPlayback()
+                            app.opentv.ui.player.OkAction.LONG -> {liveSession.clearExitGesture();openCategories()}
+                            else -> Unit
+                        }
                     }
-                    item(key = "provider-all") {
-                        RailEntry(
-                            label = stringResource(R.string.channels_manager_all_sources),
-                            selected = selectedSource == null,
-                            onClick = { viewModel.selectSource(null) },
-                        )
-                    }
-                    items(sources, key = { "src-${it.id}" }) { source ->
-                        RailEntry(
-                            label = source.name,
-                            selected = selectedSource == source.id,
-                            onClick = { viewModel.selectSource(source.id) },
-                        )
-                    }
-                    item(key = "provider-divider") { Spacer(Modifier.height(10.dp)) }
+                    true
                 }
-                // The currently-selected entry carries the rail's FocusRequester, so reopening the
-                // rail (d-pad LEFT in the guide) lands focus straight back on the current category.
-                item {
-                    RailEntry(
-                        label = stringResource(R.string.guide_favourites),
-                        selected = favouritesOnly,
-                        onClick = viewModel::selectFavourites,
-                        modifier = if (favouritesOnly) Modifier.focusRequester(railFocusRequester) else Modifier,
-                    )
+                event.type==KeyEventType.KeyDown -> {
+                    liveSession.clearExitGesture()
+                    if(event.key==Key.Menu) openCategories() else false
                 }
-                item {
-                    val allSelected = !favouritesOnly && selectedCategory == null
-                    RailEntry(
-                        label = stringResource(R.string.guide_all_channels),
-                        selected = allSelected,
-                        onClick = { viewModel.selectCategory(null) },
-                        modifier = if (allSelected) Modifier.focusRequester(railFocusRequester) else Modifier,
-                    )
-                }
-                items(categories, key = { it.key }) { group ->
-                    val groupSelected = !favouritesOnly && selectedCategory == group.key
-                    RailEntry(
-                        label = group.label,
-                        selected = groupSelected,
-                        onClick = { viewModel.selectCategory(group.key) },
-                        modifier = if (groupSelected) Modifier.focusRequester(railFocusRequester) else Modifier,
-                    )
-                }
+                else -> false
             }
-        }
-
+        }) {
+        GuideAmbient(Modifier.fillMaxSize())
+        val previewHeight = app.opentv.ui.theme.guideHeaderHeight(constraints.maxHeight)
         // ---- Preview + guide ---------------------------------------------------------------
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.fillMaxSize()) {
             if (rows.isEmpty()) {
                 when {
                     favouritesOnly -> NoFavouritesState()
+                    selectedCategory != null && !isSyncing -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(stringResource(R.string.zeno_empty_category), color = GuideStyle.muted)
+                    }
                     // Work genuinely in progress: a sync is running, the catalogue check hasn't
                     // returned yet, or channels ARE on disk and the guide is still building. A
                     // large provider takes a while, and showing "No channels" during it reads as
@@ -395,259 +398,230 @@ fun HomeScreen(
                 // Hand the player the list you're browsing so it can zap channel up/down.
                 fun goFullscreen(channel: Channel) = requestLive(channel)
 
-                // Record the highlighted channel's now-programme (bounded to its end), or stop it
-                // if it's already recording. Powers the preview pane's quick record dot.
-                fun recordSelected() {
-                    val row = highlightedRow ?: return
-                    val active = activeRecordings.firstOrNull { it.channelId == row.primary.id }
-                    if (active != null) {
-                        graph.recordingEngine.stop(active.id)
-                        Toast.makeText(context, context.getString(R.string.rec_recording_stopped), Toast.LENGTH_SHORT).show()
-                    } else {
-                        recordScope.launch { graph.recordingEngine.startChannel(row.primary, row.now) }
-                        Toast.makeText(context, context.getString(R.string.rec_recording_started_see_tab, row.primary.shownName), Toast.LENGTH_LONG).show()
-                        promptBackgroundIfNeeded()
-                    }
+                val categoryLabel = when {
+                    favouritesOnly -> stringResource(R.string.guide_favourites)
+                    selectedCategory != null -> categories.firstOrNull { it.key == selectedCategory }?.label.orEmpty()
+                    else -> stringResource(R.string.guide_all_channels)
                 }
-
-                val dayLabel = when (guideDayOffset) {
-                    0 -> stringResource(R.string.guide_today)
-                    1 -> stringResource(R.string.guide_tomorrow)
-                    else -> remember(windowStart) {
-                        SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(windowStart))
-                    }
-                }
-                GuidePreview(
-                    row = highlightedRow,
+                SettledGuidePreview(
+                    selection = highlight,
+                    categoryLabel = categoryLabel,
                     nowMillis = nowMillis,
-                    onWatch = { highlightedRow?.let { goFullscreen(it.primary) } },
-                    onRefresh = onRefresh,
-                    onAddSource = onAddSource,
+                    onWatch = { (liveSession.playingChannel ?: highlight.value.row?.primary)?.let { goFullscreen(it) } },
+                    playingChannel = liveSession.playingChannel,
                     previewPlayer = if (previewEnabled && !recordingActive) previewController.player else null,
-                    isRecording = highlightedRow?.primary?.id?.let { id ->
-                        activeRecordings.any { it.channelId == id }
-                    } == true,
-                    onRecord = { recordSelected() },
-                    dayLabel = dayLabel,
-                    canGoPrevDay = guideDayOffset > 0,
-                    onPrevDay = { viewModel.nudgeGuideDay(-1) },
-                    onNextDay = { viewModel.nudgeGuideDay(1) },
+                    modifier = Modifier.height(previewHeight).focusRequester(previewFocus)
+                        .focusProperties { up = FocusRequester.Cancel; down = guideFocusRequester },
                 )
-                // Shared by both layouts: focus follows the highlight and collapses the rail; LEFT
-                // from the leftmost element reopens the rail (consumed only when it was hidden).
                 val onFocusChannel: (ChannelsViewModel.Row) -> Unit = {
-                    highlightedRow = it
-                    railExpanded = false
+                    viewModel.guideFocusedChannelId = it.primary.id
+                    viewModel.guideFocusedProgrammeStart = null
+                    highlight.value = GuideHighlight(it, it.now)
                 }
-                val onExitLeftChannel: () -> Boolean = {
-                    if (!railExpanded) {
-                        railExpanded = true
-                        pendingRailFocus = true
-                        true
-                    } else {
-                        false
-                    }
-                }
+                val onExitLeftChannel: () -> Boolean = { openCategories() }
                 if (channelLayout == AppSettings.ChannelLayout.LIST) {
                     ChannelList(
                         rows = rows,
-                        selectedKey = highlightedRow?.key,
-                        onSelectRow = { row -> channelMenu = row },
+                        presentation = guideModel,
+                        restoreChannelId = liveSession.returnChannelId ?: viewModel.guideFocusedChannelId,
+                        programmeFocusRequester = guideFocusRequester,
+                        focusEpoch = focusEpoch,
+                        onExitUp = { previewFocus.requestFocus(); true },
+                        selectedKey = highlight.value.row?.key,
+                        onSelectRow = { row -> requestLive(row.primary) },
+                        onLongSelectRow = { row, held -> contextOkHeld = held; channelMenu = row },
                         onFocusRow = onFocusChannel,
                         onToggleFavourite = { viewModel.toggleFavourite(it) },
                         onExitLeftFromChannel = onExitLeftChannel,
-                        modifier = Modifier.weight(1f).padding(start = 12.dp, end = 12.dp),
+                        modifier = Modifier.weight(1f).focusGroup(),
                     )
                 } else {
                     GuideGrid(
                         rows = rows,
+                        presentation = guideModel,
                         windowStartMillis = windowStart,
-                        dayOffset = guideDayOffset,
-                        selectedKey = highlightedRow?.key,
-                        // OK on a channel opens its menu: Watch, Record now, Schedule a later show,
-                        // Record series. The preview already follows the highlight as you browse.
-                        onSelectRow = { row -> channelMenu = row },
-                        onFocusRow = onFocusChannel,
-                        onProgramme = { row, programme -> recordTarget = row to programme },
+                        dayOffset = guideDayOffset * 24 + guideHourOffset,
+                        nowMillis = nowMillis,
+                        restoreTimeMillis = viewModel.guideTimeAnchorMillis,
+                        onTimeAnchor = viewModel::rememberGuideTime,
+                        restoreChannelId = liveSession.returnChannelId ?: viewModel.guideFocusedChannelId,
+                        restoreProgrammeStart = viewModel.guideFocusedProgrammeStart,
+                        programmeFocusRequester = guideFocusRequester,
+                        focusEpoch = focusEpoch,
+                        onExitUp = { previewFocus.requestFocus(); true },
+                        onFocusProgramme = { row, programme ->
+                            highlight.value = GuideHighlight(row, programme)
+                            viewModel.guideFocusedChannelId = row.primary.id
+                            viewModel.guideFocusedProgrammeStart = programme?.startUtcMillis
+                        },
+                        selectedKey = highlight.value.row?.key,
+                        // Short OK tunes immediately; held OK opens contextual actions.
+                        onSelectRow = { row -> requestLive(row.primary) },
+                        onLongSelectRow = { row, held -> contextOkHeld = held; channelMenu = row },
+                        onFocusRow = {},
+                        onProgramme = { row, _ -> requestLive(row.primary) },
+                        onLongProgramme = { row, programme, held -> contextOkHeld = held; recordTarget = row to programme },
                         onToggleFavourite = { viewModel.toggleFavourite(it) },
                         onExitLeftFromChannel = onExitLeftChannel,
-                        modifier = Modifier.weight(1f).padding(start = 12.dp, end = 12.dp),
+                        modifier = Modifier.weight(1f).focusGroup(),
                     )
                 }
+
             }
         }
-    }
-
-    // The record menu for a programme picked in the grid.
-    recordTarget?.let { (targetRow, programme) ->
-        val channel = targetRow.primary
-        // Which quality actually gets recorded. Defaults to the best variant, but the user can pick
-        // (Sky Q's "record HD or SD"). Each variant channel carries its own stream URL, so the pick
-        // flows straight through to the capture. Only surfaced when the channel has more than one.
-        var chosenVariant by remember(targetRow.primary.id) { mutableStateOf(targetRow.primary) }
-        // Which provider records it, when this channel exists on more than one. Recording from a
-        // second provider's account is what lets you keep watching on the first — the only real way
-        // around a single-connection provider (something even TiviMate can't do).
-        var sourceOptions by remember(channel.id) { mutableStateOf<List<Channel>>(emptyList()) }
-        LaunchedEffect(channel.id) { sourceOptions = graph.catalogRepository.recordSourceOptions(channel) }
-        val multiSource = sourceOptions.size > 1
-        LaunchedEffect(sourceOptions) {
-            if (sourceOptions.size > 1) {
-                chosenVariant = sourceOptions.firstOrNull { it.sourceId == channel.sourceId } ?: sourceOptions.first()
-            }
-        }
-        val liveNow = nowMillis in programme.startUtcMillis until programme.endUtcMillis
-        val recordingThis = activeRecordings.firstOrNull { it.channelId == channel.id }
-        Dialog(onDismissRequest = { recordTarget = null }) {
-            Column(
-                Modifier
-                    .width(440.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(24.dp),
-            ) {
-                Text(
-                    programme.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "${formatTime(programme.startUtcMillis)}–${formatTime(programme.endUtcMillis)}   ${channel.shownName}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(16.dp))
-
-                if (multiSource) {
-                    // Record from which provider — keeps the other account free to watch on.
-                    Text(
-                        stringResource(R.string.rec_record_from),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        sourceOptions.forEach { opt ->
-                            QualityChip(
-                                label = sources.firstOrNull { it.id == opt.sourceId }?.name
-                                    ?: stringResource(R.string.rec_source_unknown),
-                                selected = opt.id == chosenVariant.id,
-                                onClick = { chosenVariant = opt },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                } else if (targetRow.variants.size > 1) {
-                    Text(
-                        stringResource(R.string.rec_quality_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        targetRow.variants.forEach { variant ->
-                            QualityChip(
-                                label = variant.qualityLabel.ifBlank { stringResource(R.string.rec_quality_sd) },
-                                selected = variant.id == chosenVariant.id,
-                                onClick = { chosenVariant = variant },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                }
-
-                val isPast = programme.endUtcMillis <= nowMillis
-                when {
-                    liveNow && recordingThis != null -> RecordActionRow(stringResource(R.string.rec_stop_recording), primary = true) {
-                        graph.recordingEngine.stop(recordingThis.id)
-                        Toast.makeText(context, context.getString(R.string.rec_recording_stopped), Toast.LENGTH_SHORT).show()
-                        recordTarget = null
-                    }
-                    liveNow -> RecordActionRow(stringResource(R.string.rec_record_now), primary = true) {
-                        recordScope.launch { graph.recordingEngine.startChannel(chosenVariant, programme) }
-                        Toast.makeText(context, context.getString(R.string.rec_recording_channel, channel.shownName), Toast.LENGTH_LONG).show()
-                        promptBackgroundIfNeeded()
-                        recordTarget = null
-                    }
-                    // A finished programme on a catch-up channel plays back from the archive.
-                    isPast && channel.tvArchive -> RecordActionRow(stringResource(R.string.guide_watch_from_start), primary = true) {
-                        recordScope.launch {
-                            val source = graph.sourceRepository.byId(channel.sourceId)
-                            if (source == null) {
-                                Toast.makeText(context, context.getString(R.string.guide_catchup_link_failed), Toast.LENGTH_SHORT).show()
-                            } else {
-                                val mins = (programme.durationMillis / 60000).toInt().coerceAtLeast(1)
-                                val url = graph.xtreamApi.catchupUrl(source, channel.streamId, programme.startUtcMillis, mins)
-                                onPlayCatchup(
-                                    "catchup:${channel.id}:${programme.startUtcMillis}",
-                                    url,
-                                    "${channel.shownName} — ${programme.title}",
-                                    source.userAgent,
-                                )
-                            }
-                        }
-                        recordTarget = null
-                    }
-                    !isPast -> RecordActionRow(stringResource(R.string.rec_schedule_recording), primary = true) {
-                        recordScope.launch { graph.recordingEngine.scheduleProgramme(chosenVariant, programme) }
-                        Toast.makeText(context, context.getString(R.string.rec_scheduled_title, programme.title), Toast.LENGTH_LONG).show()
-                        promptBackgroundIfNeeded()
-                        recordTarget = null
+        // Also reachable with no channels, so empty filters never strand the user.
+        if (rows.isEmpty()) GuideAction("Categories",
+            { openCategories() }, Modifier.align(Alignment.TopStart).padding(start = 58.dp).focusRequester(emptyFocusRequester))
+        if (railExpanded) {
+            GuideSidebarPopup(onDismiss = { closeCategories() }) {
+                var entered by remember { mutableStateOf(false) }
+                var channelsExpanded by remember { mutableStateOf(false) }
+                var toolsExpanded by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { entered = true }
+                LaunchedEffect(entered) {
+                    if (entered) {
+                        railListState.scrollToItem(0)
+                        withFrameNanos { }
+                        runCatching { railFocusRequester.requestFocus() }
                     }
                 }
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))
+                    .pointerInput(Unit) { detectTapGestures { closeCategories() } }) {
+                    AnimatedVisibility(visible = entered,
+                        enter = slideInHorizontally(initialOffsetX = { -it })) {
+                        Column(
+                            Modifier
+                                .width(280.dp)
+                                .onPreviewKeyEvent { event ->
+                                    when {
+                                        event.key == Key.Back -> { if(event.type == KeyEventType.KeyUp) closeCategories(); true }
+                                        event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight -> { closeCategories(); true }
+                                        else -> false
+                                    }
+                                }
+                                .fillMaxHeight()
+                                .zenoMenuSurface(radius = 0.dp)
+                                .clipToBounds()
+                                .padding(vertical = 16.dp),
+                        ) {
+                            Text(
+                                "Zeno", color = GuideStyle.logoLettering,
+                                style = MaterialTheme.typography.headlineMedium,
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            // Categories and app destinations share this temporary menu.
 
-                // Reminders — only for something that hasn't started yet.
-                if (!isPast) {
-                    var reminderSet by remember(channel.id, programme.startUtcMillis) {
-                        mutableStateOf<Boolean?>(null)
-                    }
-                    LaunchedEffect(channel.id, programme.startUtcMillis) {
-                        reminderSet =
-                            graph.reminderRepository.forProgramme(channel.id, programme.startUtcMillis) != null
-                    }
-                    if (reminderSet == true) {
-                        RecordActionRow(stringResource(R.string.guide_cancel_reminder)) {
-                            recordScope.launch {
-                                graph.reminderRepository.forProgramme(channel.id, programme.startUtcMillis)?.let {
-                                    ReminderScheduler.cancel(context, it.id)
-                                    graph.reminderRepository.delete(it.id)
+                            LazyColumn(
+                                modifier = Modifier.testTag("guide-manager"),
+                                state = railListState,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                item(key = "settings") { RailEntry("Settings", false, { closeCategories(); openGuideSettings() }, Modifier.testTag("guide-sidebar-settings")) }
+                                item(key = "channels-folder") { RailEntry(if(channelsExpanded) "Channels ▴" else "Channels ▾", false,
+                                    { channelsExpanded = !channelsExpanded }, Modifier.focusRequester(railFocusRequester).testTag("guide-folder-channels")) }
+                                if(channelsExpanded) {
+                                // Provider switch — only when there's more than one source. Lets the user keep
+                                // several playlists and flip between them (cardiodoc's request); "All" folds them.
+                                if (sources.size > 1) {
+                                    item(key = "provider-header") {
+                                        Text(
+                                            stringResource(R.string.channels_manager_source_header),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                    item(key = "provider-all") {
+                                        RailEntry(
+                                            label = stringResource(R.string.channels_manager_all_sources),
+                                            selected = selectedSource == null,
+                                            onClick = { viewModel.selectSource(null); closeCategories() },
+                                        )
+                                    }
+                                    items(sources, key = { "src-${it.id}" }) { source ->
+                                        RailEntry(
+                                            label = source.name,
+                                            selected = selectedSource == source.id,
+                                            onClick = { viewModel.selectSource(source.id); closeCategories() },
+                                        )
+                                    }
+                                    item(key = "provider-divider") { Spacer(Modifier.height(10.dp)) }
+                                }
+                                // The currently-selected entry carries the rail's FocusRequester, so reopening the
+                                // rail (d-pad LEFT in the guide) lands focus straight back on the current category.
+                                item {
+                                    RailEntry(
+                                        label = stringResource(R.string.guide_favourites),
+                                        selected = favouritesOnly,
+                                        onClick = { viewModel.selectFavourites(); closeCategories() },
+                                        modifier = Modifier,
+                                    )
+                                }
+                                item {
+                                    val allSelected = !favouritesOnly && selectedCategory == null
+                                    RailEntry(
+                                        label = stringResource(R.string.guide_all_channels),
+                                        selected = allSelected,
+                                        onClick = { viewModel.selectCategory(null); closeCategories() },
+                                        modifier = Modifier,
+                                    )
+                                }
+                                items(categories, key = { it.key }) { group ->
+                                    val groupSelected = !favouritesOnly && selectedCategory == group.key
+                                    RailEntry(
+                                        label = group.label,
+                                        selected = groupSelected,
+                                        onClick = { viewModel.selectCategory(group.key); closeCategories() },
+                                        modifier = Modifier,
+                                    )
+                                }
+                                item(key = "sort-channels") { RailEntry("Sort Channels", false, { showSort=true }, Modifier.testTag("guide-sort-channels")) }
+                                }
+                                item(key = "tools-folder") { RailEntry(if(toolsExpanded) "Library & Tools ▴" else "Library & Tools ▾", false,
+                                    { toolsExpanded = !toolsExpanded }, Modifier.testTag("guide-folder-tools")) }
+                                if(toolsExpanded) {
+                                items(appActions.size) { index ->
+                                    val action = appActions[index]
+                                    RailEntry(action.first, false, onClick = { closeCategories(); action.second() })
+                                }
                                 }
                             }
-                            Toast.makeText(context, context.getString(R.string.guide_reminder_removed), Toast.LENGTH_SHORT).show()
-                            recordTarget = null
                         }
-                    } else {
-                        RecordActionRow(stringResource(R.string.guide_remind_me)) {
-                            recordScope.launch { setReminder(graph, context, channel, programme, autoTune = false) }
-                            Toast.makeText(context, context.getString(R.string.guide_reminder_set, programme.title), Toast.LENGTH_LONG).show()
-                            recordTarget = null
-                        }
-                        RecordActionRow(stringResource(R.string.guide_auto_switch)) {
-                            recordScope.launch { setReminder(graph, context, channel, programme, autoTune = true) }
-                            Toast.makeText(context, context.getString(R.string.guide_will_switch, channel.shownName), Toast.LENGTH_LONG).show()
-                            recordTarget = null
-                        }
+
                     }
                 }
-                RecordActionRow(stringResource(R.string.rec_record_series)) {
-                    recordScope.launch {
-                        graph.recordingEngine.recordSeries(channel, programme, targetRow.programmes)
-                    }
-                    Toast.makeText(context, context.getString(R.string.rec_series_recording_set, programme.title), Toast.LENGTH_LONG).show()
-                    promptBackgroundIfNeeded()
-                    recordTarget = null
-                }
-                RecordActionRow(stringResource(R.string.guide_watch_channel)) {
-                    recordTarget = null
-                    requestLive(channel)
-                }
-                RecordActionRow(stringResource(R.string.common_cancel)) { recordTarget = null }
             }
         }
     }
+
+    if(showSort) Dialog(onDismissRequest = { showSort=false }) {
+        val sortFocus=remember { FocusRequester() }
+        LaunchedEffect(Unit) { withFrameNanos {}; sortFocus.requestFocus() }
+        ZenoGuideTheme {
+            Column(Modifier.width(380.dp).zenoMenuSurface().padding(20.dp), verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                Text("Sort Channels",style=MaterialTheme.typography.titleLarge)
+                app.opentv.core.ChannelSort.entries.forEach { option ->
+                    RailEntry(option.label,channelSort==option,{ viewModel.setChannelSort(option); showSort=false; closeCategories() },
+                        Modifier.then(if(channelSort==option) Modifier.focusRequester(sortFocus) else Modifier).testTag("channel-sort-${option.name}"))
+                }
+                if(channelSort==app.opentv.core.ChannelSort.RECENT || channelSort==app.opentv.core.ChannelSort.FREQUENT)
+                    Text("Channels without viewing history follow playlist order.",style=MaterialTheme.typography.bodySmall,color=GuideStyle.muted)
+            }
+        }
+    }
+
+    // A held OK opens one contextual list; short OK always goes through requestLive.
+    val contextRow = recordTarget?.first ?: channelMenu
+    if (contextRow != null) GuideProgrammeMenu(
+        row = contextRow, programme = recordTarget?.second ?: contextRow.now, now = nowMillis,
+        activeRecordings = activeRecordings, sources = sources, scope = recordScope,
+        openingOkHeld = contextOkHeld,
+        onDismiss = { recordTarget = null; channelMenu = null; restoreGuideFocus = true },
+        onWatch = ::requestLive, onBackgroundRecording = ::promptBackgroundIfNeeded,
+        onCatchup = onPlayCatchup,
+    )
 
     // Single-connection guard: confirm before opening a live stream that would fight a recording.
     pendingLiveChannel?.let { liveChannel ->
@@ -682,116 +656,6 @@ fun HomeScreen(
         }
     }
 
-    // The channel menu — opened by pressing OK on a channel. Watch, record what's on now, schedule
-    // a later programme, or record the whole series. A plain vertical list, so it's reliable on any
-    // remote — no fiddly timeline navigation needed.
-    channelMenu?.let { menuRow ->
-        val channel = menuRow.primary
-        val nowProg = menuRow.now
-        val recordingThis = activeRecordings.firstOrNull { it.channelId == channel.id }
-        val upcoming = menuRow.programmes.filter { it.startUtcMillis > nowMillis }.take(8)
-        Dialog(onDismissRequest = { channelMenu = null }) {
-            Column(
-                Modifier
-                    .width(480.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(20.dp),
-            ) {
-                Text(
-                    channel.shownName,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                nowProg?.let {
-                    Text(
-                        stringResource(R.string.guide_now_title, it.title),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-
-                Column(
-                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    RecordActionRow(stringResource(R.string.guide_watch)) {
-                        channelMenu = null
-                        requestLive(channel)
-                    }
-                    RecordActionRow(stringResource(R.string.guide_open_external)) {
-                        channelMenu = null
-                        recordScope.launch {
-                            val ua = graph.sourceRepository.byId(channel.sourceId)?.userAgent ?: "OpenTV/0.1 (Android)"
-                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(android.net.Uri.parse(channel.streamUrl), "video/*")
-                                putExtra("title", channel.shownName)
-                                // MX Player / VLC read the User-Agent from this header extra.
-                                putExtra("headers", arrayOf("User-Agent", ua))
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            runCatching {
-                                context.startActivity(
-                                    Intent.createChooser(intent, context.getString(R.string.guide_play_channel_with))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }.onFailure {
-                                Toast.makeText(context, context.getString(R.string.guide_no_external_player), Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                    if (recordingThis != null) {
-                        RecordActionRow(stringResource(R.string.rec_stop_recording), primary = true) {
-                            graph.recordingEngine.stop(recordingThis.id)
-                            Toast.makeText(context, context.getString(R.string.rec_recording_stopped), Toast.LENGTH_SHORT).show()
-                            channelMenu = null
-                        }
-                    } else {
-                        RecordActionRow(stringResource(R.string.guide_record_now_playing), primary = true) {
-                            recordScope.launch { graph.recordingEngine.startChannel(channel, nowProg) }
-                            Toast.makeText(context, context.getString(R.string.rec_recording_started_see_tab, channel.shownName), Toast.LENGTH_LONG).show()
-                            promptBackgroundIfNeeded()
-                            channelMenu = null
-                        }
-                    }
-                    if (nowProg != null) {
-                        RecordActionRow(stringResource(R.string.rec_record_series_named, nowProg.title)) {
-                            recordScope.launch {
-                                graph.recordingEngine.recordSeries(channel, nowProg, menuRow.programmes)
-                            }
-                            Toast.makeText(context, context.getString(R.string.rec_series_recording_set, nowProg.title), Toast.LENGTH_LONG).show()
-                            promptBackgroundIfNeeded()
-                            channelMenu = null
-                        }
-                    }
-                    if (upcoming.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            stringResource(R.string.guide_later_header),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
-                        upcoming.forEach { programme ->
-                            RecordActionRow("${formatTime(programme.startUtcMillis)}   ${programme.title}") {
-                                // Open the programme dialog so the choice is record, remind or auto-switch —
-                                // not a surprise one-tap recording.
-                                channelMenu = null
-                                recordTarget = menuRow to programme
-                            }
-                        }
-                    }
-                    RecordActionRow(stringResource(R.string.common_cancel)) { channelMenu = null }
-                }
-            }
-        }
-    }
-
     if (showBackgroundPrompt) {
         RecordingBackgroundDialog(
             onAllow = {
@@ -804,7 +668,7 @@ fun HomeScreen(
 }
 
 /** Inserts a reminder for a future programme and arms its alarm. No-op if one already exists. */
-private suspend fun setReminder(
+internal suspend fun setReminder(
     graph: ServiceLocator.Graph,
     context: android.content.Context,
     channel: Channel,
@@ -858,7 +722,7 @@ private fun RecordActionRow(label: String, primary: Boolean = false, onClick: ()
 
 /** A small focusable quality pill (FHD / HD / SD…) for the record dialog's "record HD or SD" choice. */
 @Composable
-private fun QualityChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun QualityChip(label: String, selected: Boolean, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val bg = when {
         focused -> MaterialTheme.colorScheme.primary
@@ -886,21 +750,21 @@ private fun QualityChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun RailEntry(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    var focused by remember { mutableStateOf(false) }
     Text(
         text = label,
         style = MaterialTheme.typography.titleMedium,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+        color = if (focused) GuideStyle.selectionText else if (selected) MaterialTheme.colorScheme.onPrimaryContainer
         else MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surface,
-            )
+            .zenoMenuSurface(focused, selected)
+            .focusProperties { canFocus = true }
+            .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     )
@@ -977,7 +841,7 @@ private fun ChannelRow(
             }
         }
 
-        IconButton(onClick = onToggleFavourite) {
+        IconButton(onClick = onToggleFavourite, modifier = Modifier.tvFocus()) {
             Icon(
                 imageVector = if (row.primary.favourite) Icons.Default.Star
                 else Icons.Outlined.StarOutline,
@@ -989,48 +853,12 @@ private fun ChannelRow(
 
 @Composable
 private fun LoadingState(isSyncing: Boolean) {
-    val s by app.opentv.core.StatusBus.message.collectAsState()
-    val p by app.opentv.core.StatusBus.progress.collectAsState()
-    val status = s
-    val progress = p
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.widthIn(max = 460.dp),
-        ) {
-            if (progress == null) {
-                CircularProgressIndicator()
-            } else {
-                Text(
-                    "${(progress * 100).toInt()}%",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Spacer(Modifier.height(20.dp))
-            Text(stringResource(R.string.guide_loading_channels), style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                when {
-                    // Actively assembling — this is work in progress, not a failure.
-                    status != null -> status
-                    isSyncing -> stringResource(R.string.guide_fetching_desc)
-                    // Channels are already on the device; the guide is being built from them.
-                    // A big provider takes a moment (longer on this debug build) — not a failure.
-                    else -> stringResource(R.string.guide_building_desc)
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            if (progress != null) {
-                Spacer(Modifier.height(20.dp))
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier.fillMaxWidth().height(6.dp),
-                )
-            }
-        }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        app.opentv.core.StatusBus.showChannelLoader(true)
+        onDispose { app.opentv.core.StatusBus.showChannelLoader(false) }
     }
+    val progress by app.opentv.core.StatusBus.channelLoad.collectAsState()
+    app.opentv.ui.startup.ZenoChannelLoadingScreen(progress)
 }
 
 @Composable

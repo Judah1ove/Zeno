@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.settings
 
+import app.opentv.ui.theme.tvFocus
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,9 +27,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import app.opentv.ui.components.TvOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -38,9 +40,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.opentv.ui.theme.SettingsMetrics
 import android.content.Context
 import android.widget.Toast
 import app.opentv.R
@@ -55,10 +60,19 @@ import app.opentv.data.work.SyncWorker
  * [AppSettings] and takes effect immediately.
  */
 @Composable
-fun AppSettingsScreen(onBack: () -> Unit) {
+fun AppSettingsScreen(onBack: () -> Unit) = app.opentv.ui.theme.ZenoUiDensity(AppSettings.UiSize.REGULAR) {
     val context = LocalContext.current
     val settings = remember { AppSettings.get(context) }
     val themeMode by settings.themeMode.collectAsState()
+    val selectedTheme by settings.zenoTheme.collectAsState()
+    val uiSize by settings.uiSize.collectAsState()
+    val posterOrientation by settings.posterOrientation.collectAsState()
+    val showPoster by settings.showProgramPoster.collectAsState()
+    var sliderPosition by remember { mutableStateOf(uiSize.ordinal.toFloat()) }
+    var draggingSize by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(uiSize, draggingSize) {
+        if (!draggingSize) sliderPosition = uiSize.ordinal.toFloat()
+    }
     val channelLayout by settings.channelLayout.collectAsState()
     val previewVideo by settings.guidePreviewVideo.collectAsState()
     val previewSound by settings.guidePreviewSound.collectAsState()
@@ -82,35 +96,70 @@ fun AppSettingsScreen(onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.settings_display_title), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         SettingsSection(stringResource(R.string.settings_appearance)) {
-            ThemeOption(stringResource(R.string.settings_theme_system), themeMode == AppSettings.ThemeMode.SYSTEM) {
-                settings.setThemeMode(AppSettings.ThemeMode.SYSTEM)
+            app.opentv.core.ThemePreset.entries.forEach { preset ->
+                ThemeOption(preset.label, selectedTheme == preset) { settings.setZenoTheme(preset) }
             }
-            ThemeOption(stringResource(R.string.settings_theme_dark), themeMode == AppSettings.ThemeMode.DARK) {
-                settings.setThemeMode(AppSettings.ThemeMode.DARK)
-            }
-            ThemeOption(stringResource(R.string.settings_theme_light), themeMode == AppSettings.ThemeMode.LIGHT) {
-                settings.setThemeMode(AppSettings.ThemeMode.LIGHT)
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                stringResource(R.string.settings_theme_note),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
+
+        SettingsSection("Guide Size · ${AppSettings.UiSize.entries[kotlin.math.round(sliderPosition).toInt().coerceIn(0,5)].label}") {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("100%"); Text("50%") }
+            app.opentv.ui.components.TvSlider(
+                value = sliderPosition,
+                onValueChange = {
+                    draggingSize = true
+                    sliderPosition = it
+                },
+                onValueChangeFinished = {
+                    // Resizing the app for each intermediate touch sample invalidates the
+                    // underlying Guide/video layout while this gesture is still measuring.
+                    // Move the thumb locally, then apply the chosen discrete size once.
+                    val next = AppSettings.UiSize.entries[kotlin.math.round(sliderPosition).toInt().coerceIn(0,5)]
+                    if (settings.uiSize.value != next) settings.setUiSize(next)
+                    sliderPosition = next.ordinal.toFloat()
+                    draggingSize = false
+                },
+                valueRange = 0f..5f, steps = 4,
+                modifier = Modifier.fillMaxWidth().testTag("ui-scale-slider").onPreviewKeyEvent { event ->
+                    if(event.key==Key.DirectionLeft || event.key==Key.DirectionRight) {
+                        if(event.type==KeyEventType.KeyDown) {
+                            // Read the saved state for every repeat, even before the next frame.
+                            val index=AppSettings.UiSize.entries.indexOf(settings.uiSize.value)
+                            draggingSize = false
+                            val next = AppSettings.UiSize.entries[(index+if(event.key==Key.DirectionRight) 1 else -1).coerceIn(0,5)]
+                            sliderPosition = next.ordinal.toFloat()
+                            if (settings.uiSize.value != next) settings.setUiSize(next)
+                        }
+                        true
+                    } else false
+                },
+            )
+            }
+            TextButton(onClick = { settings.setUiSize(AppSettings.UiSize.REGULAR) }, modifier = Modifier.tvFocus()) { Text("Reset to 100%") }
+        }
+        Spacer(Modifier.height(SettingsMetrics.gap))
+        SettingsSection("Show Program Poster") {
+            ToggleRow("Show Program Poster", if (showPoster) "On" else "Off", showPoster, settings::setShowProgramPoster)
+        }
+        Spacer(Modifier.height(SettingsMetrics.gap))
+        SettingsSection("Poster Orientation") {
+            AppSettings.PosterOrientation.entries.forEach { orientation ->
+                ThemeOption(orientation.label, posterOrientation == orientation) { settings.setPosterOrientation(orientation) }
+            }
+        }
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         SettingsSection(stringResource(R.string.settings_section_content)) {
             Text(
@@ -142,7 +191,7 @@ fun AppSettingsScreen(onBack: () -> Unit) {
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         SettingsSection(stringResource(R.string.settings_section_language)) {
             ThemeOption(stringResource(R.string.settings_language_system), language.isBlank()) {
@@ -160,7 +209,7 @@ fun AppSettingsScreen(onBack: () -> Unit) {
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         SettingsSection(stringResource(R.string.settings_section_guide)) {
             Text(
@@ -190,7 +239,7 @@ fun AppSettingsScreen(onBack: () -> Unit) {
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         SettingsSection(stringResource(R.string.settings_section_playback)) {
             ToggleRow(
@@ -207,57 +256,13 @@ fun AppSettingsScreen(onBack: () -> Unit) {
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
-        TmdbKeySection(settings)
 
-        Spacer(Modifier.height(16.dp))
+
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         SleepTimerSection()
-    }
-}
-
-/**
- * Optional TMDB back-fill. The user pastes their own free key; it is stored on-device in
- * [AppSettings] and used to fill posters/backdrops/synopsis/cast a provider left blank. Empty by
- * default, so the feature is off until opted into.
- */
-@Composable
-private fun TmdbKeySection(settings: AppSettings) {
-    val context = LocalContext.current
-    val savedKey by settings.tmdbApiKey.collectAsState()
-    var field by remember(savedKey) { mutableStateOf(savedKey) }
-    val savedMessage = stringResource(R.string.settings_tmdb_saved)
-
-    SettingsSection(stringResource(R.string.settings_section_metadata)) {
-        Text(
-            stringResource(R.string.settings_tmdb_note),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = field,
-            onValueChange = { field = it.trim() },
-            singleLine = true,
-            label = { Text(stringResource(R.string.settings_tmdb_key_label)) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = {
-                settings.setTmdbApiKey(field)
-                Toast.makeText(context, savedMessage, Toast.LENGTH_SHORT).show()
-            }) { Text(stringResource(R.string.settings_tmdb_save)) }
-            if (savedKey.isNotBlank()) {
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    stringResource(R.string.settings_tmdb_active),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
     }
 }
 
@@ -348,11 +353,11 @@ private fun SleepOption(label: String, selected: Boolean, onSelect: () -> Unit) 
     Row(
         Modifier
             .fillMaxWidth()
-            .selectable(selected = selected, onClick = onSelect)
+            .tvFocus().selectable(selected = selected, onClick = onSelect)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onSelect)
+        RadioButton(selected = selected, onClick = null, modifier = Modifier.tvFocus())
         Spacer(Modifier.width(8.dp))
         Text(label, style = MaterialTheme.typography.titleMedium)
     }
@@ -381,11 +386,11 @@ private fun ThemeOption(label: String, selected: Boolean, onSelect: () -> Unit) 
     Row(
         Modifier
             .fillMaxWidth()
-            .selectable(selected = selected, onClick = onSelect)
+            .tvFocus().selectable(selected = selected, onClick = onSelect)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onSelect)
+        RadioButton(selected = selected, onClick = null, modifier = Modifier.tvFocus())
         Spacer(Modifier.width(8.dp))
         Text(label, style = MaterialTheme.typography.titleMedium)
     }
@@ -401,7 +406,7 @@ private fun ToggleRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable { onToggle(!checked) },
+            .tvFocus().clickable { onToggle(!checked) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).widthIn(max = 640.dp)) {
@@ -413,7 +418,7 @@ private fun ToggleRow(
             )
         }
         Spacer(Modifier.width(16.dp))
-        Switch(checked = checked, onCheckedChange = onToggle)
+        Switch(checked = checked, onCheckedChange = null, modifier = Modifier.tvFocus())
     }
 }
 
@@ -438,7 +443,7 @@ private fun ContentToggleRow(
             Modifier
                 .weight(1f)
                 .widthIn(max = 640.dp)
-                .clickable { onToggle(!checked) },
+                .tvFocus().clickable { onToggle(!checked) },
         ) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(
@@ -448,13 +453,13 @@ private fun ContentToggleRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        IconButton(onClick = onRefresh) {
+        IconButton(onClick = onRefresh, modifier = Modifier.tvFocus()) {
             Icon(
                 Icons.Filled.Refresh,
                 contentDescription = stringResource(R.string.settings_content_refresh),
             )
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onToggle)
+        Switch(checked = checked, onCheckedChange = null, modifier = Modifier.tvFocus())
     }
 }

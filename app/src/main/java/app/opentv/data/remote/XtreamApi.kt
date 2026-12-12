@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl
+import app.opentv.data.parser.PlaylistGuideUrls
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -98,8 +99,13 @@ class XtreamApi(
         }
     }
 
-    suspend fun liveStreams(source: Source): List<Channel> = withContext(Dispatchers.IO) {
-        getJson(source, "get_live_streams").arrayOrEmpty.mapIndexedNotNull { index, element ->
+    suspend fun liveStreams(source: Source, onEntry: ((Int,Int,Int)->Unit)? = null): List<Channel> = withContext(Dispatchers.IO) {
+        val entries=getJson(source, "get_live_streams").arrayOrEmpty
+        var accepted=0
+        val seen=HashSet<String>()
+        onEntry?.invoke(0,entries.size,0)
+        entries.mapIndexedNotNull { index, element ->
+            try {
             val obj = element.jsonObjectOrNull ?: return@mapIndexedNotNull null
             val streamId = obj["stream_id"].asStringOrNull ?: return@mapIndexedNotNull null
             val name = obj["name"].asStringOrNull ?: return@mapIndexedNotNull null
@@ -117,7 +123,10 @@ class XtreamApi(
                 number = obj["num"].asIntOrNull,
                 streamUrl = liveStreamUrl(source, streamId),
                 sortIndex = obj["num"].asIntOrNull ?: index,
-            )
+            ).also {if(seen.add(streamId)) accepted++}
+            } finally {
+                if(index%250==0 || index==entries.lastIndex) onEntry?.invoke(index+1,entries.size,accepted)
+            }
         }
     }
 
@@ -273,7 +282,7 @@ class XtreamApi(
 
     /** Opens the XMLTV guide as a stream. The caller must close it. */
     suspend fun openEpgStream(source: Source): InputStream = withContext(Dispatchers.IO) {
-        val url = source.epgUrl?.toHttpUrlOrNull() ?: xmltvUrl(source)
+        val url = epgUrl(source)
         val response = http.newCall(request(source, url)).execute()
         if (!response.isSuccessful) {
             response.close()
@@ -307,12 +316,21 @@ class XtreamApi(
         return "${source.url}/timeshift/${source.username}/${source.password}/$minutes/$stamp/$streamId.ts"
     }
 
-    private fun xmltvUrl(source: Source): HttpUrl =
-        baseUrl(source).newBuilder()
-            .encodedPath("/xmltv.php")
-            .addQueryParameter("username", source.username.orEmpty())
-            .addQueryParameter("password", source.password.orEmpty())
-            .build()
+    internal fun epgUrl(source: Source): HttpUrl {
+        source.epgUrl?.takeIf { it.isNotBlank() }?.let {
+            return PlaylistGuideUrls.absolute(it).firstOrNull()?.toHttpUrlOrNull()
+                ?: throw XtreamException("The configured XMLTV URL is invalid. Replace it in TV Guide settings.")
+        }
+        if (source.kind != app.opentv.data.model.SourceKind.XTREAM) {
+            throw XtreamException("This playlist or portal needs an explicit XMLTV URL.")
+        }
+        val base = baseUrl(source)
+        val path = base.encodedPath.trimEnd('/')
+        val directory = if (path.substringAfterLast('/') in setOf("get.php", "player_api.php", "xmltv.php")) path.substringBeforeLast('/') else path
+        return base.newBuilder().encodedPath("$directory/xmltv.php").query(null)
+            .addQueryParameter("username", source.username ?: base.queryParameter("username").orEmpty())
+            .addQueryParameter("password", source.password ?: base.queryParameter("password").orEmpty()).build()
+    }
 
     private fun baseUrl(source: Source): HttpUrl =
         source.url.toHttpUrlOrNull()

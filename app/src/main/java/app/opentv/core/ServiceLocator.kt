@@ -86,6 +86,9 @@ object ServiceLocator {
             SourceRepository(database.sources(), xtreamApi, stalkerApi)
         }
 
+        val tmdbClient by lazy { app.opentv.data.remote.TmdbClient(httpClient,settings) }
+        val artworkRepository by lazy { app.opentv.data.artwork.ArtworkRepository(appContext,settings,tmdbClient) }
+
         val catalogRepository: CatalogRepository by lazy {
             CatalogRepository(
                 sourceDao = database.sources(),
@@ -99,6 +102,7 @@ object ServiceLocator {
                 stalkerApi = stalkerApi,
                 http = httpClient,
                 settings = settings,
+                tmdb = tmdbClient,
             )
         }
 
@@ -113,6 +117,8 @@ object ServiceLocator {
                 http = httpClient,
             )
         }
+
+        val epgJobs by lazy { app.opentv.data.work.EpgJobs(appContext) }
 
         val playbackPositions get() = database.positions()
 

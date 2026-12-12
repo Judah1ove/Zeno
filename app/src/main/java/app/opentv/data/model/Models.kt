@@ -106,6 +106,7 @@ data class Category(
         Index(value = ["favourite"]),
     ],
 )
+@androidx.compose.runtime.Immutable
 data class Channel(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sourceId: Long,
@@ -169,7 +170,7 @@ data class Channel(
      * id pointing at a guide the provider never ships must not shadow a working match.
      */
     val epgCandidates: List<String>
-        get() = listOfNotNull(epgOverrideId, epgChannelId, matchedEpgId)
+        get() = epgOverrideId?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: listOfNotNull(epgChannelId, matchedEpgId)
 }
 
 /** What the UI should show for a channel: the user's rename if set, else the cleaned display name. */
@@ -197,6 +198,10 @@ data class EpgFeed(
     val lastSyncMillis: Long = 0,
     /** Human-readable outcome of the last sync attempt, shown in settings. */
     val lastResult: String = "",
+    @androidx.room.ColumnInfo(defaultValue="100") val priority: Int = 100,
+    val cacheCatalogue: String? = null,
+    val etag: String? = null,
+    val lastModified: String? = null,
 )
 
 /**
@@ -231,6 +236,7 @@ data class EpgChannelAlias(
         Index(value = ["epgChannelId"]),
     ],
 )
+@androidx.compose.runtime.Immutable
 data class Programme(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     /** The [EpgFeed] this came from. */
@@ -244,6 +250,7 @@ data class Programme(
     val season: Int? = null,
     val episode: Int? = null,
     val iconUrl: String? = null,
+    val releaseYear: Int? = null,
 ) {
     val durationMillis: Long get() = endUtcMillis - startUtcMillis
 

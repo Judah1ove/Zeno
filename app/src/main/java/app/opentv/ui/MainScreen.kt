@@ -5,6 +5,7 @@
  */
 package app.opentv.ui
 
+import app.opentv.ui.theme.tvFocus
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import app.opentv.R
@@ -65,7 +66,10 @@ import app.opentv.data.model.Channel
 import app.opentv.data.model.Movie
 import app.opentv.data.model.Recording
 import app.opentv.data.model.Series
+import app.opentv.ui.channels.ZenoGuideTheme
 import app.opentv.ui.channels.HomeScreen
+import app.opentv.ui.theme.zenoMenuSurface
+import app.opentv.ui.player.PlayerZenoMark
 import app.opentv.ui.recordings.RecordingsScreen
 import app.opentv.ui.vod.MoviesScreen
 import app.opentv.ui.vod.SeriesScreen
@@ -99,6 +103,7 @@ fun MainScreen(
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenGuideSettings: () -> Unit = onOpenSettings,
     onOpenProfiles: () -> Unit,
     onPlayRecording: (Recording) -> Unit,
     onPlayCatchup: (mediaKey: String, url: String, title: String, ua: String) -> Unit,
@@ -146,22 +151,21 @@ fun MainScreen(
             title = { Text(stringResource(R.string.exit_title)) },
             text = { Text(stringResource(R.string.exit_body)) },
             confirmButton = {
-                TextButton(onClick = { showExit = false; context.findActivity()?.finish() }) {
+                TextButton(onClick = { showExit = false; context.findActivity()?.finish() }, modifier = Modifier.tvFocus()) {
                     Text(stringResource(R.string.exit_confirm))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showExit = false }) { Text(stringResource(R.string.exit_cancel)) }
+                TextButton(onClick = { showExit = false }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.exit_cancel)) }
             },
         )
     }
 
-    // The rail sits beside the content and pushes it, rather than floating over it. The Live TV
-    // screen has its own category rail down its left edge, and an overlaying menu would land on top
-    // of it and leave a sliver poking out — so they live side by side and never collide.
+    // Live TV uses the full viewport. Its temporary guide menu exposes the same app destinations.
+    // Other sections keep their existing navigation rail.
     Column(Modifier.fillMaxSize()) {
       Row(Modifier.weight(1f).fillMaxWidth()) {
-        NavRail(
+        if (tab != Tab.LIVE) NavRail(
             tabs = visibleTabs,
             current = tab,
             onSelect = { tab = it },
@@ -173,7 +177,7 @@ fun MainScreen(
 
         Box(Modifier.weight(1f).fillMaxHeight()) {
             when (tab) {
-                Tab.LIVE -> HomeScreen(
+                Tab.LIVE -> ZenoGuideTheme { HomeScreen(
                     isTelevision = isTelevision,
                     hasSources = hasSources,
                     isSyncing = isSyncing,
@@ -181,21 +185,38 @@ fun MainScreen(
                     onAddSource = onAddSource,
                     onRefresh = onRefresh,
                     onPlayCatchup = onPlayCatchup,
-                )
-                Tab.MOVIES -> MoviesScreen(
+                    onOpenSettings = onOpenSettings,
+                    onRequestExit = { showExit=true },
+                    appActions = listOf(
+                        stringResource(R.string.nav_search) to onOpenSearch,
+                        stringResource(R.string.guide_cd_refresh) to onRefresh,
+                    ) + (if (moviesEnabled || seriesEnabled) listOf("VOD" to { tab = if (moviesEnabled) Tab.MOVIES else Tab.SHOWS }) else emptyList()) + listOf(
+                        stringResource(R.string.nav_recordings) to { tab = Tab.RECORDINGS },
+                        "TV Guide" to onOpenGuideSettings,
+
+                    ),
+                ) }
+                Tab.MOVIES, Tab.SHOWS -> Column(Modifier.fillMaxSize()) {
+                  Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (moviesEnabled) TextButton(onClick = { tab = Tab.MOVIES }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.nav_movies)) }
+                    if (seriesEnabled) TextButton(onClick = { tab = Tab.SHOWS }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.nav_shows)) }
+                  }
+                  Box(Modifier.weight(1f)) { if (tab == Tab.MOVIES) MoviesScreen(
                     onOpenMovie = onOpenMovie,
                     onResume = onResume,
                     onOpenSearch = onOpenSearch,
                     hasSources = hasSources,
                     isSyncing = isSyncing,
                 )
-                Tab.SHOWS -> SeriesScreen(
+                else SeriesScreen(
                     onOpenSeries = onOpenSeries,
                     onResume = onResume,
                     onOpenSearch = onOpenSearch,
                     hasSources = hasSources,
                     isSyncing = isSyncing,
                 )
+                  }
+                }
                 Tab.RECORDINGS -> RecordingsScreen(onPlay = onPlayRecording)
             }
         }
@@ -211,6 +232,9 @@ fun MainScreen(
  */
 @Composable
 private fun StatusBar() {
+    val channelLoad by StatusBus.channelLoad.collectAsState()
+    val loadingVisible by StatusBus.channelLoaderVisible.collectAsState()
+    if(channelLoad!=null || loadingVisible) return
     val message by StatusBus.message.collectAsState()
     val progress by StatusBus.progress.collectAsState()
     val text = message ?: return
@@ -275,7 +299,7 @@ private fun NavRail(
         modifier
             .width(width)
             .fillMaxHeight()
-            .background(MaterialTheme.colorScheme.surface)
+            .zenoMenuSurface(radius = 0.dp)
             .focusGroup()
             .onFocusChanged { expanded = it.hasFocus }
             .padding(vertical = 16.dp),
@@ -287,15 +311,11 @@ private fun NavRail(
             Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(
-                painter = painterResource(R.drawable.ic_opentv_logo),
-                contentDescription = "OpenTV",
-                modifier = Modifier.size(34.dp),
-            )
+            PlayerZenoMark(Modifier.size(34.dp))
             if (expanded) {
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    "OpenTV",
+                    "Zeno",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
@@ -306,15 +326,16 @@ private fun NavRail(
         }
         Spacer(Modifier.height(8.dp))
 
-        tabs.forEach { t ->
-            RailItem(t.icon, stringResource(t.labelRes), expanded, current == t) { onSelect(t) }
+        tabs.filter { it != Tab.SHOWS || Tab.MOVIES !in tabs }.forEach { t ->
+            val vod = t == Tab.MOVIES || t == Tab.SHOWS
+            RailItem(t.icon, if (vod) "VOD" else stringResource(t.labelRes), expanded,
+                current == t || (vod && (current == Tab.MOVIES || current == Tab.SHOWS))) { onSelect(t) }
         }
 
         Spacer(Modifier.height(1.dp).fillMaxWidth())
         Spacer(Modifier.weight(1f))
 
         RailItem(Icons.Filled.Search, stringResource(R.string.nav_search), expanded, false, onOpenSearch)
-        RailItem(Icons.Filled.Person, activeProfileName, expanded, false, onOpenProfiles)
         RailItem(Icons.Filled.Settings, stringResource(R.string.nav_settings), expanded, false, onOpenSettings)
     }
 }
@@ -333,7 +354,7 @@ private fun RailItem(
         selected -> MaterialTheme.colorScheme.surfaceVariant
         else -> MaterialTheme.colorScheme.surface
     }
-    val tint = if (focused) MaterialTheme.colorScheme.onPrimary
+    val tint = if (focused) app.opentv.ui.theme.ThemeRuntime.palette.selectionText
     else if (selected) MaterialTheme.colorScheme.onSurface
     else MaterialTheme.colorScheme.onSurfaceVariant
 
@@ -342,7 +363,7 @@ private fun RailItem(
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(bg)
+            .zenoMenuSurface(focused, selected)
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),

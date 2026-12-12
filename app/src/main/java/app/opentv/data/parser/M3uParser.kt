@@ -21,27 +21,30 @@ import java.io.InputStream
  */
 object M3uParser {
 
-    private val ATTRIBUTE_REGEX = Regex("""([\w-]+)="([^"]*)"""")
+    private val ATTRIBUTE_REGEX = Regex("""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
+    private val HEADER_ATTRIBUTE_REGEX = Regex("""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]+))""")
 
     data class Result(
         val channels: List<Channel>,
         /** Value of `url-tvg`/`x-tvg-url` on the #EXTM3U header, if the playlist declares one. */
         val declaredEpgUrl: String?,
         val skippedEntries: Int,
+        val entryCount: Int = channels.size + skippedEntries,
     )
 
-    fun parse(input: InputStream, sourceId: Long): Result =
-        input.bufferedReader().use { parse(it, sourceId) }
+    fun parse(input: InputStream, sourceId: Long, onChannelCount: ((Int) -> Unit)? = null): Result =
+        input.bufferedReader().use { parse(it, sourceId, onChannelCount) }
 
     fun parse(text: String, sourceId: Long): Result =
         parse(text.reader().buffered(), sourceId)
 
-    fun parse(reader: BufferedReader, sourceId: Long): Result {
+    fun parse(reader: BufferedReader, sourceId: Long, onChannelCount: ((Int) -> Unit)? = null): Result {
         val channels = ArrayList<Channel>()
         val seenStreamIds = HashSet<String>()
         var declaredEpgUrl: String? = null
         var skipped = 0
 
+        var pendingEntry = false
         var pendingName: String? = null
         var pendingAttributes: Map<String, String> = emptyMap()
         var pendingNumber: Int? = null
@@ -49,18 +52,19 @@ object M3uParser {
         var index = 0
 
         reader.forEachLine { rawLine ->
-            val line = rawLine.trim()
+            val line = rawLine.trim().removePrefix("\uFEFF").trim()
             when {
                 line.isEmpty() -> Unit
 
                 line.startsWith("#EXTM3U", ignoreCase = true) -> {
-                    val attributes = parseAttributes(line)
-                    declaredEpgUrl = attributes["url-tvg"]
-                        ?: attributes["x-tvg-url"]
-                        ?: declaredEpgUrl
+                    val attributes = parseAttributes(line, header = true)
+                    declaredEpgUrl = listOfNotNull(attributes["url-tvg"], attributes["x-tvg-url"], attributes["tvg-url"])
+                        .firstOrNull { it.isNotBlank() } ?: declaredEpgUrl
                 }
 
                 line.startsWith("#EXTINF", ignoreCase = true) -> {
+                    if(pendingEntry) skipped++
+                    pendingEntry = true
                     pendingAttributes = parseAttributes(line)
                     pendingName = displayNameOf(line, pendingAttributes)
                     pendingNumber = pendingAttributes["tvg-chno"]?.toIntOrNull()
@@ -97,8 +101,10 @@ object M3uParser {
                                 streamUrl = line,
                                 sortIndex = index++,
                             )
-                        }
+                            if(channels.size % 250 == 0) onChannelCount?.invoke(channels.size)
+                        } else skipped++
                     }
+                    pendingEntry = false
                     pendingName = null
                     pendingAttributes = emptyMap()
                     pendingNumber = null
@@ -106,6 +112,8 @@ object M3uParser {
             }
         }
 
+        if(pendingEntry) skipped++
+        onChannelCount?.invoke(channels.size)
         return Result(channels, declaredEpgUrl, skipped)
     }
 
@@ -120,9 +128,10 @@ object M3uParser {
             ?: attributes["tvg-name"]?.takeIf { it.isNotBlank() }
     }
 
-    private fun parseAttributes(line: String): Map<String, String> =
-        ATTRIBUTE_REGEX.findAll(line).associate { match ->
-            match.groupValues[1].lowercase() to match.groupValues[2]
+    private fun parseAttributes(line: String, header: Boolean = false): Map<String, String> =
+        (if (header) HEADER_ATTRIBUTE_REGEX else ATTRIBUTE_REGEX).findAll(line).associate { match ->
+            match.groupValues[1].lowercase(java.util.Locale.ROOT) to
+                (match.groups[2]?.value ?: match.groups[3]?.value ?: match.groups[4]?.value.orEmpty())
         }
 
     /** FNV-1a. Stable across processes and platforms, unlike [String.hashCode] guarantees. */

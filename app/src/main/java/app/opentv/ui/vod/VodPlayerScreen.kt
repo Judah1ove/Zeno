@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.vod
 
+import app.opentv.ui.theme.tvFocus
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -50,7 +51,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
+import app.opentv.ui.components.TvSlider as Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -327,7 +328,7 @@ fun VodPlayerScreen(
                         Spacer(Modifier.height(12.dp))
                         Text(current.message, color = Color.White.copy(alpha = 0.85f), textAlign = TextAlign.Center)
                         Spacer(Modifier.height(24.dp))
-                        Button(onClick = { controller.retry() }) { Text(stringResource(R.string.common_try_again)) }
+                        Button(onClick = { controller.retry() }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_try_again)) }
                     }
                 }
 
@@ -368,14 +369,14 @@ fun VodPlayerScreen(
                         Icon(
                             Icons.Filled.FiberManualRecord,
                             contentDescription = null,
-                            tint = Color(0xFFE53935),
+                            tint = app.opentv.ui.theme.ThemeRuntime.adapt(Color(0xFFE53935)),
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             stringResource(R.string.rec_watching_live_badge),
                             style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFE53935),
+                            color = app.opentv.ui.theme.ThemeRuntime.adapt(Color(0xFFE53935)),
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -397,7 +398,7 @@ fun VodPlayerScreen(
                             scrubbing = false
                             interaction++
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = (Modifier.weight(1f)).tvFocus(),
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(formatDuration(durationMs), color = Color.White)

@@ -5,6 +5,9 @@
  */
 package app.opentv.ui.settings
 
+import app.opentv.ui.theme.tvFocus
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.app.Application
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,7 +26,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import app.opentv.ui.components.TvOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.opentv.ui.theme.SettingsMetrics
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -108,12 +112,12 @@ fun StremioAddonsScreen(onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.settings_addons_title), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -124,7 +128,7 @@ fun StremioAddonsScreen(onBack: () -> Unit) {
             modifier = Modifier.widthIn(max = 760.dp),
         )
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         OutlinedTextField(
             value = input,
@@ -145,7 +149,7 @@ fun StremioAddonsScreen(onBack: () -> Unit) {
                     viewModel.add(input)
                 },
                 enabled = input.isNotBlank() && status !is StremioAddonsViewModel.Status.Checking,
-            ) { Text(stringResource(R.string.addons_add)) }
+             modifier = Modifier.tvFocus()) { Text(stringResource(R.string.addons_add)) }
             Spacer(Modifier.width(14.dp))
             when (val s = status) {
                 is StremioAddonsViewModel.Status.Checking -> {
@@ -169,7 +173,7 @@ fun StremioAddonsScreen(onBack: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         if (addons.isEmpty()) {
             Text(
@@ -178,11 +182,11 @@ fun StremioAddonsScreen(onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            LazyColumn(
+            Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.widthIn(max = 760.dp),
             ) {
-                items(addons, key = { it.manifestUrl }) { addon ->
+                addons.forEach { addon ->
                     AddonRow(addon = addon, onRemove = { viewModel.remove(addon) })
                 }
             }
@@ -207,7 +211,7 @@ private fun AddonRow(addon: StremioAddon, onRemove: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onRemove) { Text(stringResource(R.string.common_remove)) }
+            TextButton(onClick = onRemove, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_remove)) }
         }
     }
 }

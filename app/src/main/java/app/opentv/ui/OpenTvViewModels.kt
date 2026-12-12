@@ -5,6 +5,13 @@
  */
 package app.opentv.ui
 
+import app.opentv.core.ChannelLoadProgress
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+
+import kotlinx.coroutines.CancellationException
+
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -51,12 +58,16 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
+import app.opentv.ui.channels.GuidePresentation
+import app.opentv.ui.channels.prepareGuidePresentation
+import app.opentv.core.sortGuideRows
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -80,20 +91,40 @@ class SourcesViewModel(app: Application) : AndroidViewModel(app) {
          * brief moment before the database responds on a cold launch.
          */
         val loaded: Boolean = false,
+        val startupMilestone: app.opentv.ui.startup.StartupMilestone = app.opentv.ui.startup.StartupMilestone.STARTING,
+        val startupError: String? = null,
         val testing: Boolean = false,
         val testResult: String? = null,
         val testError: String? = null,
         val syncing: Boolean = false,
         val syncMessage: String? = null,
+        val channelLoading: ChannelLoadProgress? = null,
     )
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            graph.sourceRepository.observeAll().collect { sources ->
-                _ui.value = _ui.value.copy(sources = sources, loaded = true)
+    private var sourceObservation: kotlinx.coroutines.Job? = null
+
+    init { retryStartup() }
+
+    fun retryStartup() {
+        sourceObservation?.cancel()
+        _ui.value = _ui.value.copy(startupError = null, startupMilestone = app.opentv.ui.startup.StartupMilestone.STARTING)
+        sourceObservation = viewModelScope.launch {
+            try {
+                // The same saved preferences and source subscription that already determine startup.
+                graph.settings
+                app.opentv.ui.startup.observeStartupSources(
+                    connect = { withContext(Dispatchers.IO) { graph.sourceRepository.observeAll() } },
+                    onMilestone = { stage -> _ui.value = _ui.value.copy(startupMilestone = stage) },
+                    onSources = { sources -> _ui.value = _ui.value.copy(sources = sources, loaded = true, startupError = null) },
+                )
+            } catch (error: Exception) {
+                if (error is CancellationException && error !is kotlinx.coroutines.TimeoutCancellationException) throw error
+                Log.e("ZenoStartup", "Saved source initialization failed: ${error.javaClass.simpleName}")
+                if (!_ui.value.loaded) _ui.value = _ui.value.copy(startupError = "Saved sources could not be read. Retry to load your existing data.")
+                else StatusBus.set("Saved sources could not be refreshed. Your current session is retained.")
             }
         }
     }
@@ -113,7 +144,8 @@ class SourcesViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves, then immediately pulls the catalogue so the user sees channels, not a spinner. */
     fun saveAndSync(draft: Source, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            _ui.value = _ui.value.copy(syncing = true, syncMessage = "Saving source…")
+            _ui.value = _ui.value.copy(syncing = true, syncMessage = "Saving source…", channelLoading = ChannelLoadProgress(null,0))
+            try {
             val id = graph.sourceRepository.save(draft)
             val saved = graph.sourceRepository.byId(id)
             if (saved == null) {
@@ -127,7 +159,7 @@ class SourcesViewModel(app: Application) : AndroidViewModel(app) {
             // Load live channels first and get the user watching straight away. Movies, series and
             // the guide are what make a big provider take minutes — they load in the background so
             // "loading channels" is a few seconds, not a twenty-minute blank screen.
-            when (val result = graph.catalogRepository.syncLive(saved, now)) {
+            when (val result = graph.catalogRepository.syncLive(saved, now) { progress -> _ui.value = _ui.value.copy(channelLoading=progress) }) {
                 is CatalogRepository.SyncResult.Failed -> {
                     _ui.value = _ui.value.copy(syncing = false, syncMessage = result.reason)
                     onDone(false)
@@ -139,34 +171,27 @@ class SourcesViewModel(app: Application) : AndroidViewModel(app) {
                         syncMessage = "Loaded ${result.channelCount} channels. The guide is " +
                             "loading in the background; Movies and Shows load when you open them.",
                     )
+                    graph.epgJobs.enqueue(false)
                     onDone(true)
                 }
             }
 
-            // Background: the guide. Movies/series are pulled on demand from their own tabs, so
-            // nothing the user hasn't asked for ever blocks the channels they can already watch.
-            runCatching {
-                val summary = StatusBus.during("Building the TV guide…") {
-                    graph.epgRepository.syncAll(now)
-                }
-                _ui.value = _ui.value.copy(
-                    syncMessage = when {
-                        summary.channelsMatched > 0 ->
-                            "Guide ready — matched ${summary.channelsMatched} of " +
-                                "${summary.channelsTotal} channels."
-                        else ->
-                            "Channels ready. No guide data matched yet — add a free guide " +
-                                "under Guide settings."
-                    },
-                )
-                // Book any new series-link airings the fresh guide just revealed.
-                runCatching { graph.recordingEngine.rescanSeriesRules() }
-            }.onFailure { Log.w("OpenTV", "Background VOD/guide load failed", it) }
+
+            } catch(error:Exception) {
+                if(error is CancellationException) throw error
+                _ui.value=_ui.value.copy(syncing=false,syncMessage="Channels could not be loaded. Your saved data is retained.")
+                onDone(false)
+            } finally {
+                if(_ui.value.syncing) _ui.value=_ui.value.copy(syncing=false)
+            }
         }
     }
 
     fun delete(source: Source) {
-        viewModelScope.launch { graph.catalogRepository.deleteSource(source.id) }
+        viewModelScope.launch {
+            graph.epgRepository.removeProviderFeeds(source.id)
+            graph.catalogRepository.deleteSource(source.id)
+        }
     }
 
     /**
@@ -181,28 +206,38 @@ class SourcesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshAll() {
         viewModelScope.launch {
-            _ui.value = _ui.value.copy(syncing = true, syncMessage = "Refreshing…")
+            _ui.value = _ui.value.copy(syncing = true, syncMessage = "Refreshing…", channelLoading=if(graph.settings.liveEnabled.value) ChannelLoadProgress(null,0) else null)
+            try {
             val now = System.currentTimeMillis()
             var channels = 0
             var problems = 0
             for (source in graph.sourceRepository.enabled()) {
-                when (val result = graph.catalogRepository.sync(source, now)) {
-                    is CatalogRepository.SyncResult.Success -> channels += result.channelCount
+                when (val result = if(graph.settings.liveEnabled.value) graph.catalogRepository.syncLive(source, now) { progress ->
+                    _ui.value = _ui.value.copy(channelLoading=ChannelLoadProgress(null,channels+(progress.channelCount ?: 0)))
+                } else CatalogRepository.SyncResult.Success(0,0,0)) {
+                    is CatalogRepository.SyncResult.Success -> {
+                        channels += result.channelCount
+                        viewModelScope.launch { graph.catalogRepository.syncVod(source,now) }
+                    }
                     is CatalogRepository.SyncResult.Failed -> problems++
                 }
             }
-            val summary = graph.epgRepository.syncAll(now, force = true)
-            problems += summary.feedsFailed
+            graph.epgJobs.enqueue(true)
             runCatching { graph.recordingEngine.rescanSeriesRules() }
             _ui.value = _ui.value.copy(
                 syncing = false,
                 syncMessage = if (problems == 0) {
-                    "Refreshed $channels channels, guide matched " +
-                        "${summary.channelsMatched} of ${summary.channelsTotal}."
+                    "Refreshed $channels channels. Guide sync continues in the background."
                 } else {
                     "Refreshed $channels channels, $problems problem(s) — see Guide settings."
                 },
             )
+            } catch(error:Exception) {
+                if(error is CancellationException) throw error
+                _ui.value=_ui.value.copy(syncing=false,syncMessage="Channels could not be refreshed. Your saved data is retained.")
+            } finally {
+                if(_ui.value.syncing) _ui.value=_ui.value.copy(syncing=false)
+            }
         }
     }
 
@@ -212,6 +247,32 @@ class SourcesViewModel(app: Application) : AndroidViewModel(app) {
 class ChannelsViewModel(app: Application) : AndroidViewModel(app) {
     private val graph = ServiceLocator.get(app)
     private val settings = graph.settings
+
+    private data class SavedGuidePosition(val channelId: Long, val time: Long)
+    private val guidePosition = MutableStateFlow(SavedGuidePosition(settings.savedGuideChannelId, settings.savedGuideTime))
+    var guideFocusedChannelId: Long?
+        get() = guidePosition.value.channelId.takeIf { it != 0L }
+        set(value) {
+            val id = value ?: 0L
+            val position = guidePosition.value
+            if (position.channelId != id) guidePosition.value = position.copy(channelId = id)
+        }
+    var guideFocusedProgrammeStart: Long? = null
+    val guideTimeAnchorMillis: Long? get() = guidePosition.value.time.takeIf { it != 0L }
+    fun rememberGuideTime(time: Long) {
+        if (guidePosition.value.time != time) guidePosition.value = guidePosition.value.copy(time = time)
+    }
+
+    private val epgAnchor = MutableStateFlow(System.currentTimeMillis()/7_200_000L*7_200_000L)
+
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private fun trackSettledGuidePosition() = viewModelScope.launch(Dispatchers.IO) {
+        guidePosition.debounce(140).collect { position ->
+            settings.persistGuidePosition(position.channelId, position.time)
+            if (position.time > 0) epgAnchor.value = position.time / 7_200_000L * 7_200_000L
+        }
+    }
+    init { trackSettledGuidePosition() }
 
     /** null = All. Exposed so the sidebar can highlight the active entry. */
     val selectedCategory = MutableStateFlow<String?>(null)
@@ -301,22 +362,30 @@ class ChannelsViewModel(app: Application) : AndroidViewModel(app) {
     /** Which day the guide is browsing: 0 = today, 1 = tomorrow… so it pages forward like Sky Q. */
     private val _guideDayOffset = MutableStateFlow(0)
     val guideDayOffset: StateFlow<Int> = _guideDayOffset.asStateFlow()
+    private val _guideHourOffset = MutableStateFlow(0)
+    val guideHourOffset: StateFlow<Int> = _guideHourOffset.asStateFlow()
+
+    /** Reference guide's half-day controls, including the recent past for provider catch-up. */
+    fun nudgeGuideHours(delta: Int) {
+        _guideHourOffset.value = (_guideHourOffset.value + delta).coerceIn(-12, GUIDE_MAX_DAYS * 24)
+    }
 
     /** Page the guide a day forward/back (clamped to today…+[GUIDE_MAX_DAYS]), or jump back to now. */
     fun nudgeGuideDay(delta: Int) {
+        _guideHourOffset.value = 0
         _guideDayOffset.value = (_guideDayOffset.value + delta).coerceIn(0, GUIDE_MAX_DAYS)
     }
 
-    fun guideToNow() { _guideDayOffset.value = 0 }
+    fun guideToNow() { _guideDayOffset.value = 0; _guideHourOffset.value = 0 }
 
     val windowStartMillis: StateFlow<Long> =
-        combine(nowTick.map { it - it % HALF_HOUR_MILLIS }, _guideDayOffset) { base, day ->
+        combine(nowTick.map { it - it % HALF_HOUR_MILLIS }, _guideDayOffset, _guideHourOffset) { base, day, hour ->
             // Today tracks the current half-hour so live is always on screen; a future day starts
             // at that day's local midnight, so the whole day's schedule is browsable and drifts
             // with real time only on the "today" page.
-            if (day <= 0) base else startOfLocalDay(base) + day * DAY_MILLIS
+            (if (day <= 0) base else startOfLocalDay(base) + day * DAY_MILLIS) + hour * 60 * 60_000L
         }.stateIn(
-            viewModelScope, SharingStarted.WhileSubscribed(5_000),
+            viewModelScope, SharingStarted.Lazily,
             System.currentTimeMillis().let { it - it % HALF_HOUR_MILLIS },
         )
 
@@ -352,14 +421,17 @@ class ChannelsViewModel(app: Application) : AndroidViewModel(app) {
     private val programmeIndex: StateFlow<Map<String, List<Programme>>> =
         // windowStartMillis is a StateFlow, which already conflates equal values — an explicit
         // distinctUntilChanged() on it is a no-op (and a build error under our warnings-as-errors).
-        windowStartMillis
-            .flatMapLatest { windowStart ->
+        combine(windowStartMillis,epgAnchor) { start, anchor ->
+            val from=anchor.coerceIn(start,(start+GUIDE_LOOKAHEAD_MILLIS-1))
+            from to minOf(start+GUIDE_LOOKAHEAD_MILLIS,from+maxOf(180L, (105/.85f+60).toLong())*60_000L)
+        }.distinctUntilChanged()
+            .flatMapLatest { (windowStart,windowEnd) ->
                 graph.epgRepository
-                    .observeWindow(windowStart, windowStart + GUIDE_LOOKAHEAD_MILLIS)
+                    .observeGuideWindow(windowStart, windowEnd)
                     .map { programmes -> programmes.groupBy { it.epgChannelId } }
             }
             .flowOn(Dispatchers.Default)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyMap())
 
     /** Guards the start-up loading bar so it shows once, on the first build, not on every tap. */
     @Volatile
@@ -403,9 +475,13 @@ class ChannelsViewModel(app: Application) : AndroidViewModel(app) {
                     // don't flash a loading line on every tap — that bar was only ever meant for
                     // the one-time heavy load, and leaking it per-category read as a stuck "100%".
                     val firstBuild = !guideBuilt
-                    if (firstBuild) StatusBus.set(sizeMessage(visible.size), 0f)
+                    if (firstBuild) { StatusBus.channelLoading(ChannelLoadProgress(0,visible.size)); StatusBus.set(sizeMessage(visible.size), 0f) }
                     buildRows(visible, byEpgChannel, now, reportProgress = firstBuild)
                 }
+            }
+            .combine(settings.channelSort) { rows, sort -> rows to sort }
+            .combine(settings.viewingStats) { (rows, sort), stats ->
+                sortGuideRows(rows,sort,stats)
             }
             // Grouping thousands of channels against a 12-hour, all-feeds programme window is heavy
             // enough to freeze the UI for a big provider — a category tap that took minutes. Run the
@@ -413,8 +489,25 @@ class ChannelsViewModel(app: Application) : AndroidViewModel(app) {
             .flowOn(Dispatchers.Default)
             // Once the first guide is on screen, clear the start-up bar — and never show it for a
             // plain category switch again.
-            .onEach { if (!guideBuilt) { guideBuilt = true; StatusBus.set(null) } }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+            .onEach { if (!guideBuilt) { guideBuilt = true; StatusBus.set(null); StatusBus.channelLoading(null) } }
+            // Keep the bounded cache pipeline alive after its first use while this Guide
+            // remains on the back stack. Fullscreen/Settings must not restart Room reads
+            // and rebuild thousands of rows. viewModelScope still owns cancellation.
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    // The renderer consumes one coherent, immutable snapshot. No schedule sorting,
+    // slot creation, date formatting, or catalogue indexing is done by a key listener.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val guidePresentation = kotlinx.coroutines.flow.flow<GuidePresentation> {
+        var previous: GuidePresentation? = null
+        emitAll(combine(rows, windowStartMillis, nowTick, ::Triple).mapLatest { (rows, start, now) ->
+            prepareGuidePresentation(rows, start, now, previous,
+                getApplication<Application>().resources).also { previous = it }
+        })
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Lazily, null)
+
+    val channelSort = settings.channelSort
+    fun setChannelSort(value: app.opentv.core.ChannelSort) = settings.setChannelSort(value)
 
     private fun buildRows(
         channels: List<Channel>,
@@ -456,6 +549,7 @@ class ChannelsViewModel(app: Application) : AndroidViewModel(app) {
                 built++
                 if (built % 400 == 0 || built == total) {
                     StatusBus.setProgress(built.toFloat() / total)
+                    StatusBus.channelLoading(ChannelLoadProgress((built*100L/total.coerceAtLeast(1)).toInt(), channels.size))
                 }
             }
 
@@ -512,6 +606,7 @@ class ChannelsViewModel(app: Application) : AndroidViewModel(app) {
         favouritesOnly.value = false
     }
 
+    val hasGuideSearch get()=query.value.isNotBlank()
     fun search(text: String) { query.value = text }
 
     // ---- Dedicated channel search --------------------------------------------------------------
@@ -655,13 +750,32 @@ class EpgViewModel(app: Application) : AndroidViewModel(app) {
         val feeds: List<EpgFeed> = emptyList(),
         val syncing: Boolean = false,
         val statusLine: String? = null,
+        val notice: String? = null,
+        val matched: Int? = null,
+        val total: Int = 0,
+        val fallback: Int = 0,
     )
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
     init {
-        viewModelScope.launch { graph.epgRepository.ensureFeeds() }
+        viewModelScope.launch {
+            try {
+                graph.epgRepository.ensureFeeds()
+                val (matched, total) = graph.epgRepository.coverage(System.currentTimeMillis())
+                _ui.value = _ui.value.copy(matched = matched, total = total)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _ui.value = _ui.value.copy(statusLine = "Guide sources could not be loaded. Try updating again.")
+            }
+        }
+        viewModelScope.launch {
+            graph.epgJobs.state.collect {state->
+                _ui.value=_ui.value.copy(syncing=state.running,statusLine=state.message.takeIf {it.isNotBlank()},
+                    matched=if(state.total>0) state.matched else _ui.value.matched,total=if(state.total>0) state.total else _ui.value.total,fallback=state.fallback)
+            }
+        }
         viewModelScope.launch {
             graph.epgRepository.observeFeeds().collect { feeds ->
                 _ui.value = _ui.value.copy(feeds = feeds)
@@ -671,34 +785,56 @@ class EpgViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setEnabled(feed: EpgFeed, enabled: Boolean) {
         viewModelScope.launch {
-            graph.epgRepository.setFeedEnabled(feed.id, enabled)
+            if(!graph.epgRepository.setFeedEnabled(feed.id, enabled)) {
+                _ui.value=_ui.value.copy(notice="Only three EPG sources can be enabled. Disable one first; saved sources and listings are kept.")
+                return@launch
+            }
+            _ui.value=_ui.value.copy(notice=null)
             if (enabled) refresh() // turning a guide on should visibly do something
         }
     }
 
-    fun addCustom(name: String, url: String) {
+    fun addCustom(name: String, url: String): Boolean {
+        val parsed = android.net.Uri.parse(url.trim())
+        if (parsed.scheme !in listOf("http", "https") || parsed.host.isNullOrBlank()) {
+            _ui.value = _ui.value.copy(statusLine = "Enter a valid HTTP or HTTPS XMLTV URL.")
+            return false
+        }
         viewModelScope.launch {
-            graph.epgRepository.addCustomFeed(name, url)
+            if(!graph.epgRepository.addCustomFeed(name, url)) _ui.value=_ui.value.copy(notice="Source saved disabled: only three EPG sources can be enabled. Disable one first. Saved listings are kept.")
             refresh()
         }
+        return true
     }
 
     fun remove(feed: EpgFeed) {
         viewModelScope.launch { graph.epgRepository.removeFeed(feed) }
     }
 
-    fun refresh() {
-        if (_ui.value.syncing) return
+    fun refresh(feedId: Long? = null) { graph.epgJobs.enqueue(true,feedId) }
+    fun changePriority(feed:EpgFeed,delta:Int) {
+        viewModelScope.launch {graph.epgRepository.setPriority(feed.id,feed.priority+delta)}
+    }
+
+    suspend fun matchingChannels(query: String) = graph.epgRepository.matchingChannels(query)
+    suspend fun matchingGuides(query: String) = graph.epgRepository.matchingGuides(query)
+    suspend fun feedUrl(feed: EpgFeed) = graph.epgRepository.feedUrl(feed)
+    fun assignGuide(channelId: Long, epgId: String?) {
         viewModelScope.launch {
-            _ui.value = _ui.value.copy(syncing = true, statusLine = "Downloading guides…")
-            val summary = graph.epgRepository.syncAll(System.currentTimeMillis(), force = true)
-            _ui.value = _ui.value.copy(
-                syncing = false,
-                statusLine = "Guide matched ${summary.channelsMatched} of " +
-                    "${summary.channelsTotal} channels" +
-                    if (summary.feedsFailed > 0) " · ${summary.feedsFailed} feed(s) failed" else "",
-            )
+            graph.epgRepository.setManualOverride(channelId, epgId)
+            if (epgId == null) graph.epgRepository.runMatcher()
+            val (matched, total) = graph.epgRepository.coverage(System.currentTimeMillis())
+            _ui.value = _ui.value.copy(matched = matched, total = total, statusLine = "Guide assignment saved.")
         }
+    }
+    fun replaceFeedUrl(feed: EpgFeed, url: String): Boolean {
+        val parsed = android.net.Uri.parse(url.trim())
+        if (parsed.scheme !in listOf("http", "https") || parsed.host.isNullOrBlank()) {
+            _ui.value = _ui.value.copy(statusLine = "Enter a valid HTTP or HTTPS XMLTV URL.")
+            return false
+        }
+        viewModelScope.launch { graph.epgRepository.replaceFeedUrl(feed, url); refresh(feed.id) }
+        return true
     }
 }
 

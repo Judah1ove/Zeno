@@ -699,18 +699,18 @@ private fun LoadingDetail() {
 
 // ---- Meta lines --------------------------------------------------------------------------------
 
-/** "2021  ·  ★ 7.8  ·  1h 52m" — each part dropped when the provider didn't give it. Genre is shown
+/** "2021  ·  7.8/10  ·  1h 52m" — each part dropped when the provider didn't give it. Genre is shown
  *  separately as its own chip row (see [DetailInfo]), so it stays off this line. */
 private fun movieMeta(m: Movie): String = listOfNotNull(
     m.year?.toString(),
-    m.rating?.takeIf { it > 0.0 }?.let { "★ ${formatRating(it)}" },
+    m.rating?.takeIf { it > 0.0 }?.let { "${formatRating(it)}/10" },
     m.durationSeconds?.takeIf { it > 0 }?.let { formatRuntime(it) },
 ).joinToString("  ·  ")
 
-/** "2021  ·  ★ 8.1" — series carry no runtime; genre is its own chip row. */
+/** "2021  ·  8.1/10" — series carry no runtime; genre is its own chip row. */
 private fun seriesMeta(s: Series): String = listOfNotNull(
     s.year?.toString(),
-    s.rating?.takeIf { it > 0.0 }?.let { "★ ${formatRating(it)}" },
+    s.rating?.takeIf { it > 0.0 }?.let { "${formatRating(it)}/10" },
 ).joinToString("  ·  ")
 
 /** Seconds to a compact "1h 52m" / "45m". */

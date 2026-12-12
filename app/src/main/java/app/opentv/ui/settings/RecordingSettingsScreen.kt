@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.settings
 
+import app.opentv.ui.theme.tvFocus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -37,7 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import app.opentv.ui.components.TvOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import app.opentv.ui.theme.SettingsMetrics
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -87,7 +89,7 @@ import kotlinx.coroutines.withContext
  * with the system picker (Storage Access Framework), which needs no storage permission.
  */
 @Composable
-fun RecordingSettingsScreen(onBack: () -> Unit) {
+fun RecordingSettingsScreen(onBack: () -> Unit, saveOnExit: Boolean = false) {
     val context = LocalContext.current
     val settings = remember { ServiceLocator.get(context).settings }
     val scope = rememberCoroutineScope()
@@ -138,16 +140,23 @@ fun RecordingSettingsScreen(onBack: () -> Unit) {
         settings.setRecordingTarget(safeTarget)
     }
 
+    // The split Settings host can change category or close from its own Done button.
+    // Commit through the same existing save path when that embedded pane is removed.
+    val saveLatest by androidx.compose.runtime.rememberUpdatedState({ persist() })
+    androidx.compose.runtime.DisposableEffect(saveOnExit) {
+        onDispose { if (saveOnExit) saveLatest() }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.settings_recording_title), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { persist(); onBack() }) { Text(stringResource(R.string.common_done)) }
+            OutlinedButton(onClick = { persist(); onBack() }, modifier = Modifier.tvFocus()) { Text("Save") }
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -157,12 +166,12 @@ fun RecordingSettingsScreen(onBack: () -> Unit) {
             modifier = Modifier.widthIn(max = 720.dp),
         )
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
         SectionCard(stringResource(R.string.recset_background_title)) {
             BackgroundStatus()
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
         SectionCard(stringResource(R.string.recset_behaviour_title)) {
             StepperRow(
                 label = stringResource(R.string.recset_pad_start),
@@ -190,7 +199,7 @@ fun RecordingSettingsScreen(onBack: () -> Unit) {
             ) { livePause = it; settings.setLivePauseEnabled(it) }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
         SectionCard(stringResource(R.string.recset_save_to)) {
             TargetRow(
                 label = stringResource(R.string.recset_internal_label),
@@ -212,11 +221,11 @@ fun RecordingSettingsScreen(onBack: () -> Unit) {
         }
 
         if (target == AppSettings.RecordingTarget.SMB) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(SettingsMetrics.gap))
             SectionCard(stringResource(R.string.recset_nas_connection)) {
                 Field(stringResource(R.string.recset_field_server), host, "192.168.1.10") { host = it }
                 Field(stringResource(R.string.recset_field_share), share, "video") { share = it }
-                Field(stringResource(R.string.recset_field_folder), folder, "OpenTV") { folder = it }
+                Field(stringResource(R.string.recset_field_folder), folder, "Zeno") { folder = it }
                 Field(stringResource(R.string.recset_field_username), user, "") { user = it }
                 Field(stringResource(R.string.recset_field_password), password, "", isPassword = true) { password = it }
 
@@ -239,7 +248,7 @@ fun RecordingSettingsScreen(onBack: () -> Unit) {
                                 )
                             }
                         },
-                    ) { Text(if (testing) stringResource(R.string.recset_status_testing) else stringResource(R.string.recset_test_connection)) }
+                     modifier = Modifier.tvFocus()) { Text(if (testing) stringResource(R.string.recset_status_testing) else stringResource(R.string.recset_test_connection)) }
                 }
                 status?.let {
                     Spacer(Modifier.height(10.dp))
@@ -249,7 +258,7 @@ fun RecordingSettingsScreen(onBack: () -> Unit) {
         }
 
         if (target == AppSettings.RecordingTarget.USB) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(SettingsMetrics.gap))
             SectionCard(stringResource(R.string.recset_usb_section)) {
                 val label = usbLabel
                 if (usbTree != null && label != null) {
@@ -274,7 +283,7 @@ fun RecordingSettingsScreen(onBack: () -> Unit) {
                 Button(onClick = {
                     runCatching { folderPicker.launch(null) }
                         .onFailure { status = context.getString(R.string.recset_usb_no_picker) }
-                }) {
+                }, modifier = Modifier.tvFocus()) {
                     Text(
                         if (usbTree != null) stringResource(R.string.recset_usb_change)
                         else stringResource(R.string.recset_usb_choose),
@@ -298,17 +307,17 @@ fun RecordingSettingsScreen(onBack: () -> Unit) {
         }
 
         if (target == AppSettings.RecordingTarget.INTERNAL) {
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(SettingsMetrics.gap))
             SectionCard(stringResource(R.string.recset_storage_title)) {
                 StorageInfo()
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
         Button(
             enabled = target != AppSettings.RecordingTarget.USB || usbTree != null,
             onClick = { persist(); status = context.getString(R.string.recset_status_saved) },
-        ) { Text(stringResource(R.string.common_save)) }
+         modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_save)) }
     }
 }
 
@@ -356,7 +365,7 @@ private fun formatBytes(bytes: Long): String {
 @Composable
 private fun ToggleRow(label: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        Modifier.fillMaxWidth().tvFocus().clickable { onCheckedChange(!checked) }.padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -364,7 +373,7 @@ private fun ToggleRow(label: String, subtitle: String, checked: Boolean, onCheck
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null, modifier = Modifier.tvFocus())
     }
 }
 
@@ -413,8 +422,7 @@ private fun StepButton(icon: androidx.compose.ui.graphics.vector.ImageVector, en
             .size(40.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
-            .focusable()
-            .clickable(enabled = enabled, onClick = onClick),
+            .tvFocus().clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = null, tint = if (enabled) fg else fg.copy(alpha = 0.4f))
@@ -454,14 +462,14 @@ private fun BackgroundStatus() {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF17351F))
+                .background(app.opentv.ui.theme.ThemeRuntime.adapt(Color(0xFF17351F)))
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 Icons.Filled.CheckCircle,
                 contentDescription = null,
-                tint = Color(0xFF4ADE80),
+                tint = app.opentv.ui.theme.ThemeRuntime.adapt(Color(0xFF4ADE80)),
                 modifier = Modifier.size(30.dp),
             )
             Spacer(Modifier.width(14.dp))
@@ -470,7 +478,7 @@ private fun BackgroundStatus() {
                     stringResource(R.string.recset_background_on_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF4ADE80),
+                    color = app.opentv.ui.theme.ThemeRuntime.adapt(Color(0xFF4ADE80)),
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -491,7 +499,7 @@ private fun BackgroundStatus() {
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
                 )
-                Button(onClick = { context.requestIgnoreBatteryOptimizations() }) {
+                Button(onClick = { context.requestIgnoreBatteryOptimizations() }, modifier = Modifier.tvFocus()) {
                     Text(stringResource(R.string.recset_background_fix))
                 }
             }
@@ -531,7 +539,7 @@ private fun TargetRow(label: String, subtitle: String, selected: Boolean, onClic
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .tvFocus().clickable(onClick = onClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -567,9 +575,13 @@ private fun Field(
         // A recording password is a real credential (a NAS login) — don't paint it on a living-room
         // screen. Masked by default, with an eye to reveal it if you need to check what you typed.
         visualTransformation = if (isPassword && !revealed) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = if (isPassword) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text,
+            autoCorrectEnabled = false,
+        ),
         trailingIcon = if (!isPassword) null else {
             {
-                IconButton(onClick = { revealed = !revealed }) {
+                IconButton(onClick = { revealed = !revealed }, modifier = Modifier.tvFocus()) {
                     Icon(
                         if (revealed) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                         contentDescription = stringResource(

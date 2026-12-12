@@ -6,6 +6,7 @@
 package app.opentv
 
 import app.opentv.data.model.Programme
+import app.opentv.data.artwork.artworkQuery
 import app.opentv.data.parser.XmltvParser
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.test.runTest
@@ -28,6 +29,20 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class XmltvChannelParseTest {
+
+    @Test
+    fun `programme production dates and episode numbers remain usable without confusing episode and series years`() = runTest {
+        val parsed=parse("""<tv>
+          <programme channel="movie" start="20261020180000 +0000" stop="20261020200000 +0000"><title>Arrival</title><category>Movie</category><date>20161111</date></programme>
+          <programme channel="series" start="20261020180000 +0000" stop="20261020183000 +0000"><title>The Office</title><category>Series</category><date>20261020</date><episode-num system="xmltv_ns">1.4.</episode-num></programme>
+        </tv>""")
+        assertThat(parsed.programmes[0].releaseYear).isEqualTo(2016)
+        assertThat(parsed.programmes[0].artworkQuery().releaseYear).isEqualTo(2016)
+        val episode=parsed.programmes[1]
+        assertThat(episode.season).isEqualTo(2);assertThat(episode.episode).isEqualTo(5)
+        assertThat(episode.artworkQuery().mediaKind).isEqualTo(app.opentv.data.artwork.MediaKind.TV)
+        assertThat(episode.artworkQuery().releaseYear).isNull()
+    }
 
     private data class Parsed(
         val aliases: List<Pair<String, String?>>,

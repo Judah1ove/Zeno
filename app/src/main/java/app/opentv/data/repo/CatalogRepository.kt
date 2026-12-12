@@ -25,6 +25,7 @@ import app.opentv.data.model.SourceKind
 import app.opentv.data.model.StreamKind
 import app.opentv.data.parser.ChannelNameNormalizer
 import app.opentv.data.parser.M3uParser
+import app.opentv.data.parser.PlaylistGuideUrls
 import app.opentv.data.parser.VodTitleCleaner
 import app.opentv.data.remote.StalkerApi
 import app.opentv.data.remote.TmdbClient
@@ -129,10 +130,11 @@ class CatalogRepository(
     private val stalkerApi: StalkerApi,
     private val http: OkHttpClient,
     private val settings: AppSettings,
+    private val tmdb: TmdbClient = TmdbClient(http,settings),
 ) {
 
     /** TMDB back-fill for VOD detail pages, gated on a user-supplied key. See [TmdbClient]. */
-    private val tmdb = TmdbClient(http, settings)
+
 
     sealed interface SyncResult {
         data class Success(
@@ -628,12 +630,12 @@ class CatalogRepository(
     }
 
     /** Live channels only — the fast path so the guide can show before VOD and the guide load. */
-    suspend fun syncLive(source: Source, nowUtcMillis: Long): SyncResult = withContext(Dispatchers.IO) {
+    suspend fun syncLive(source: Source, nowUtcMillis: Long, onProgress: ((app.opentv.core.ChannelLoadProgress) -> Unit)? = null): SyncResult = withContext(Dispatchers.IO) {
         try {
             when (source.kind) {
-                SourceKind.XTREAM -> syncXtreamLive(source, nowUtcMillis)
-                SourceKind.M3U -> syncM3u(source, nowUtcMillis)
-                SourceKind.STALKER -> syncStalkerLive(source, nowUtcMillis)
+                SourceKind.XTREAM -> syncXtreamLive(source, nowUtcMillis, onProgress)
+                SourceKind.M3U -> syncM3u(source, nowUtcMillis, onProgress)
+                SourceKind.STALKER -> syncStalkerLive(source, nowUtcMillis, onProgress)
             }
         } catch (e: CancellationException) {
             throw e
@@ -650,13 +652,16 @@ class CatalogRepository(
             .onFailure { Log.w(TAG, "VOD sync failed for source ${source.id}", it) }
     }
 
-    private suspend fun syncXtreamLive(source: Source, nowUtcMillis: Long): SyncResult {
+    private suspend fun syncXtreamLive(source: Source, nowUtcMillis: Long, onProgress: ((app.opentv.core.ChannelLoadProgress) -> Unit)? = null): SyncResult {
         // Authenticate first so a wrong password produces a clear message rather than
         // four separate confusing failures further down.
         api.authenticate(source)
 
         val liveCategories = api.liveCategories(source)
-        val channels = api.liveStreams(source)
+        var entries=0
+        val channels = api.liveStreams(source) { processed,total,accepted ->
+            entries=total; onProgress?.invoke(app.opentv.core.ChannelLoadProgress.processing(processed,total,accepted))
+        }.associateBy { it.streamId }.values.toList() // Keep the same last-record-wins result as the database.
         if (channels.isEmpty()) {
             return SyncResult.Failed(
                 "The server returned no channels. The account may have no package assigned.",
@@ -668,6 +673,7 @@ class CatalogRepository(
         val categoryNames = liveCategories.associate { it.id to it.name }
         channelDao.replaceCatalogue(source.id, normalized(channels, categoryNames), nowUtcMillis)
         sourceDao.markCatalogSynced(source.id, nowUtcMillis)
+        onProgress?.invoke(app.opentv.core.ChannelLoadProgress(100,channels.size,entries,entries))
         return SyncResult.Success(channels.size, 0, 0)
     }
 
@@ -677,7 +683,7 @@ class CatalogRepository(
      * play time. The handshake happens inside [StalkerApi] on first call; a bad MAC or URL throws
      * here with a clear message, caught by [syncLive].
      */
-    private suspend fun syncStalkerLive(source: Source, nowUtcMillis: Long): SyncResult {
+    private suspend fun syncStalkerLive(source: Source, nowUtcMillis: Long, onProgress: ((app.opentv.core.ChannelLoadProgress) -> Unit)? = null): SyncResult {
         val liveCategories = stalkerApi.liveCategories(source)
         val channels = stalkerApi.liveChannels(source)
         if (channels.isEmpty()) {
@@ -688,8 +694,9 @@ class CatalogRepository(
         }
         categoryDao.upsertAll(liveCategories)
         val categoryNames = liveCategories.associate { it.id to it.name }
-        channelDao.replaceCatalogue(source.id, normalized(channels, categoryNames), nowUtcMillis)
+        channelDao.replaceCatalogue(source.id, normalized(channels, categoryNames, onProgress), nowUtcMillis)
         sourceDao.markCatalogSynced(source.id, nowUtcMillis)
+        onProgress?.invoke(app.opentv.core.ChannelLoadProgress(100,channels.size))
         return SyncResult.Success(channels.size, 0, 0)
     }
 
@@ -733,7 +740,8 @@ class CatalogRepository(
         if (series.isNotEmpty()) seriesDao.upsertAll(series)
     }
 
-    private suspend fun syncM3u(source: Source, nowUtcMillis: Long): SyncResult {
+    private suspend fun syncM3u(source: Source, nowUtcMillis: Long, onProgress: ((app.opentv.core.ChannelLoadProgress) -> Unit)? = null): SyncResult {
+        var finalPlaylistUrl = source.url
         val request = Request.Builder()
             .url(source.url)
             .header("User-Agent", source.userAgent)
@@ -745,7 +753,8 @@ class CatalogRepository(
             }
             val stream = response.body?.byteStream()
                 ?: return SyncResult.Failed("The playlist was empty.", null)
-            M3uParser.parse(stream, source.id)
+            finalPlaylistUrl = response.request.url.toString()
+            M3uParser.parse(stream, source.id) { count -> onProgress?.invoke(app.opentv.core.ChannelLoadProgress(null,count)) }
         }
 
         if (parsed.channels.isEmpty()) {
@@ -772,14 +781,16 @@ class CatalogRepository(
 
         categoryDao.upsertAll(categories)
         val categoryNames = categories.associate { it.id to it.name }
-        channelDao.replaceCatalogue(source.id, normalized(parsed.channels, categoryNames), nowUtcMillis)
+        channelDao.replaceCatalogue(source.id, normalized(parsed.channels, categoryNames, onProgress, parsed.entryCount - parsed.channels.size), nowUtcMillis)
 
         // If the playlist declared its own guide URL and the user did not set one, adopt it.
         if (source.epgUrl.isNullOrBlank() && !parsed.declaredEpgUrl.isNullOrBlank()) {
-            sourceDao.update(source.copy(epgUrl = parsed.declaredEpgUrl))
+            val urls = PlaylistGuideUrls.resolve(parsed.declaredEpgUrl, finalPlaylistUrl)
+            if (urls.isNotEmpty()) sourceDao.adoptDeclaredEpgUrl(source.id, urls.joinToString(","))
         }
 
         sourceDao.markCatalogSynced(source.id, nowUtcMillis)
+        onProgress?.invoke(app.opentv.core.ChannelLoadProgress(100,parsed.channels.size,parsed.entryCount,parsed.entryCount))
         return SyncResult.Success(parsed.channels.size, 0, 0)
     }
 
@@ -793,8 +804,11 @@ class CatalogRepository(
     private fun normalized(
         channels: List<Channel>,
         categoryNames: Map<String, String>,
+        onProgress: ((app.opentv.core.ChannelLoadProgress) -> Unit)? = null,
+        skipped: Int = 0,
     ): List<Channel> {
-        val stamped = channels.map { channel ->
+        onProgress?.invoke(app.opentv.core.ChannelLoadProgress.processing(skipped, channels.size+skipped, channels.size))
+        val stamped = channels.mapIndexed { index, channel ->
             val n = ChannelNameNormalizer.normalize(channel.name)
             var rank = n.qualityRank
             var label = n.qualityLabel
@@ -818,7 +832,9 @@ class CatalogRepository(
                 // Providers ship decorative separator rows ('#### UK GENERAL ####') as
                 // channels. They are headings, not channels — hide them on import.
                 hidden = channel.hidden || isSeparatorRow(channel.name),
-            )
+            ).also {
+                if(index%250==0 || index==channels.lastIndex) onProgress?.invoke(app.opentv.core.ChannelLoadProgress.processing(skipped+index+1,channels.size+skipped,channels.size))
+            }
         }
 
         return stamped

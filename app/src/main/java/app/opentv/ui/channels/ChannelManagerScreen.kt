@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.channels
 
+import app.opentv.ui.theme.tvFocus
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -78,6 +79,7 @@ import kotlinx.coroutines.delay
 fun ChannelManagerScreen(
     onBack: () -> Unit,
     viewModel: ChannelsViewModel = viewModel(),
+    embedded: Boolean = false,
 ) {
     val sources by viewModel.sources.collectAsState()
     val categoryGroups by viewModel.managerCategoryGroups.collectAsState()
@@ -101,7 +103,7 @@ fun ChannelManagerScreen(
         runCatching { railFocusRequester.requestFocus() }.isSuccess
     }
 
-    BackHandler { onBack() }
+    BackHandler(enabled = !embedded) { onBack() }
 
     // Open on the first category so channels show straight away — the whole complaint was that the
     // manager never displayed any. Re-runs when the category set changes (e.g. after switching
@@ -131,7 +133,6 @@ fun ChannelManagerScreen(
         ) {
             Text(stringResource(R.string.channels_manager_title), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
         }
 
         Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -196,10 +197,7 @@ fun ChannelManagerScreen(
                     SearchPane(
                         query = query,
                         results = searchResults,
-                        onKey = { if (query.length < 40) query += it },
-                        onSpace = { if (query.length < 40) query += " " },
-                        onBackspace = { query = query.dropLast(1) },
-                        onClear = { query = "" },
+                        onQueryChange = { query = it.take(80) },
                         onToggleHidden = { row, hidden -> viewModel.setRowHidden(row, !hidden) },
                         onToggleFavourite = { viewModel.toggleFavourite(it) },
                     )
@@ -218,21 +216,20 @@ fun ChannelManagerScreen(
     }
 }
 
-/** The kept-intact keyboard-driven search: on-screen keyboard on the left, matches on the right. */
+/** Native text input above the filtered channel controls. */
 @Composable
 private fun SearchPane(
     query: String,
     results: List<ChannelsViewModel.Row>,
-    onKey: (String) -> Unit,
-    onSpace: () -> Unit,
-    onBackspace: () -> Unit,
-    onClear: () -> Unit,
+    onQueryChange: (String) -> Unit,
     onToggleHidden: (ChannelsViewModel.Row, Boolean) -> Unit,
     onToggleFavourite: (ChannelsViewModel.Row) -> Unit,
 ) {
-    Row(Modifier.fillMaxSize()) {
-        OnScreenKeyboard(onKey = onKey, onSpace = onSpace, onBackspace = onBackspace, onClear = onClear)
-        Spacer(Modifier.width(24.dp))
+    Column(Modifier.fillMaxSize()) {
+        app.opentv.ui.components.TvOutlinedTextField(query, onQueryChange,
+            label = { Text(stringResource(R.string.nav_search)) }, singleLine = true,
+            modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.size(12.dp))
         Column(Modifier.weight(1f).fillMaxSize()) {
             when {
                 query.isBlank() -> Hint(stringResource(R.string.channels_manager_search_hint))
@@ -366,7 +363,7 @@ private fun ManagerRow(
             modifier = Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)),
         )
         Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).then(leftEdgeModifier).tvFocus().clickable(onClick = onToggleHidden)) {
             Text(
                 row.primary.shownName,
                 style = MaterialTheme.typography.titleMedium,
@@ -383,7 +380,7 @@ private fun ManagerRow(
         }
 
         // The star is the row's leftmost focusable, so it carries the LEFT-to-rail handler.
-        IconButton(onClick = onToggleFavourite, modifier = leftEdgeModifier) {
+        IconButton(onClick = onToggleFavourite, modifier = (leftEdgeModifier).tvFocus()) {
             Icon(
                 imageVector = if (row.primary.favourite) Icons.Filled.Star else Icons.Outlined.StarOutline,
                 contentDescription = if (row.primary.favourite) stringResource(R.string.common_remove_favourite) else stringResource(R.string.common_favourite),
@@ -393,7 +390,7 @@ private fun ManagerRow(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(stringResource(R.string.channels_show), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
             // Checked = visible; off = hidden. Reads the natural way: switch it off to hide.
-            Switch(checked = !hidden, onCheckedChange = { onToggleHidden() })
+            Switch(checked = !hidden, onCheckedChange = null, modifier = Modifier.tvFocus())
         }
     }
 }

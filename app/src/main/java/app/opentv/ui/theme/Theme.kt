@@ -24,8 +24,8 @@ import androidx.compose.ui.unit.sp
  * actively unpleasant on a 55" panel at night, so everything here is anchored near-black with
  * a single restrained accent used only for focus and selection.
  */
-private val Accent = Color(0xFF7C93FF)
-private val AccentDim = Color(0xFF4B5DB8)
+private val Accent = Color(0xFF39CEFF)
+private val AccentDim = Color(0xFF07559A)
 
 private val DarkScheme = darkColorScheme(
     primary = Accent,
@@ -33,13 +33,21 @@ private val DarkScheme = darkColorScheme(
     primaryContainer = AccentDim,
     onPrimaryContainer = Color(0xFFE6EAFF),
     secondary = Color(0xFF9AA3C0),
-    background = Color(0xFF07080C),
+    background = Color(0xFF020D16),
     onBackground = Color(0xFFE8EAF0),
-    surface = Color(0xFF0D0F16),
+    surface = Color(0xFF081D30),
     onSurface = Color(0xFFE8EAF0),
-    surfaceVariant = Color(0xFF171A24),
-    onSurfaceVariant = Color(0xFFA8AEC0),
-    outline = Color(0xFF2A2F3D),
+    surfaceVariant = Color(0xFF10273B),
+    onSurfaceVariant = Color(0xFFB8C9E4),
+    outline = Color(0xFF2B465E),
+    outlineVariant = Color(0xFF203B52),
+    surfaceDim = Color(0xFF020D16), surfaceBright = Color(0xFF17344B),
+    surfaceContainerLowest = Color(0xFF03101D), surfaceContainerLow = Color(0xFF071B2C),
+    surfaceContainer = Color(0xFF0A2033), surfaceContainerHigh = Color(0xFF0D263C),
+    surfaceContainerHighest = Color(0xFF123149),
+    secondaryContainer = Color(0xFF103653), onSecondaryContainer = Color(0xFFDCEBFA),
+    tertiary = Color(0xFF77BFF8), tertiaryContainer = Color(0xFF0E3658), onTertiaryContainer = Color.White,
+    inverseSurface = Color(0xFF0D263C), inverseOnSurface = Color.White,
     error = Color(0xFFFF6B6B),
     onError = Color(0xFF1A0505),
 )
@@ -76,11 +84,29 @@ private val OpenTvTypography = Typography(
 @Composable
 fun OpenTvTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    uiSize: app.opentv.core.AppSettings.UiSize = app.opentv.core.AppSettings.UiSize.REGULAR,
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkScheme else LightScheme,
+    ZenoUiDensity(uiSize) { MaterialTheme(
+        colorScheme = appColorScheme(),
         typography = OpenTvTypography,
         content = content,
-    )
+    ) }
+}
+
+/** Material controls, dialogs, onboarding, VOD, recordings and Settings use this same palette. */
+@Composable
+internal fun appColorScheme(): androidx.compose.material3.ColorScheme {
+    val p=ThemeRuntime.palette
+    if(p.midnight) return DarkScheme
+    val base=if(p.light) lightColorScheme() else darkColorScheme()
+    return base.copy(primary=p.accent,onPrimary=if(p.light) Color(0xFF001345) else Color.Black,
+        primaryContainer=p.selection,onPrimaryContainer=p.selectionText,
+        secondary=p.accent,onSecondary=p.selectionText,secondaryContainer=p.panel,onSecondaryContainer=p.text,
+        tertiary=p.accent,onTertiary=p.selectionText,tertiaryContainer=p.panel,onTertiaryContainer=p.text,
+        background=p.background,onBackground=p.text,surface=p.panel,onSurface=p.text,
+        surfaceVariant=androidx.compose.ui.graphics.lerp(p.panel,p.accent,.06f),onSurfaceVariant=p.muted,
+        outline=p.line,outlineVariant=p.line,surfaceDim=p.background,surfaceBright=p.panel,
+        surfaceContainerLowest=p.background,surfaceContainerLow=p.panel,surfaceContainer=p.panel,
+        surfaceContainerHigh=p.panel,surfaceContainerHighest=p.panel,inverseSurface=p.selection,inverseOnSurface=p.selectionText)
 }

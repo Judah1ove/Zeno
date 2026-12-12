@@ -1,23 +1,7 @@
-<!--
-  ~ This file is part of OpenTV.
-  ~ Copyright (C) 2026 The OpenTV Contributors
-  ~ Licensed under the GNU General Public License v3.0 or later.
-  -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="48dp"
-    android:height="48dp"
-    android:viewportWidth="48"
-    android:viewportHeight="48">
-    <!-- The screen: a rounded panel in the brand blue. -->
-    <path
-        android:fillColor="#5B8DEF"
-        android:pathData="M9,7 L39,7 A7,7 0 0 1 46,14 L46,34 A7,7 0 0 1 39,41 L9,41 A7,7 0 0 1 2,34 L2,14 A7,7 0 0 1 9,7 Z" />
-    <!-- The play mark, so it reads as a player at a glance. -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M19,16 L34,24 L19,32 Z" />
-    <!-- A little stand foot, so the panel reads as a TV. -->
-    <path
-        android:fillColor="#5B8DEF"
-        android:pathData="M17,43 L31,43 L31,45.5 L17,45.5 Z" />
-</vector>
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 The OpenTV Contributors. GPL-3.0-or-later. Zeno identity; OpenTV GPL copyright and attribution remain in source and About. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+ android:width="48dp" android:height="48dp" android:viewportWidth="60" android:viewportHeight="60">
+ <group><path android:pathData="M48,6 C12,-8 -8,30 6,54 C18,72 45,66 54,48 C25,65 13,32 33,18 C41,12 49,16 54,22 C51,13 50,10 48,6 Z"><aapt:attr name="android:fillColor"><gradient android:startX="0" android:startY="0" android:endX="0" android:endY="65" android:type="linear">
+ <item android:offset="0" android:color="#5200BC"/><item android:offset="0.6" android:color="#A321FF"/><item android:offset="1" android:color="#E6B8FF"/>
+ </gradient></aapt:attr></path></group></vector>

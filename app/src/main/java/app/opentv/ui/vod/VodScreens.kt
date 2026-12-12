@@ -246,6 +246,7 @@ private fun MovieCategoryGrid(movies: List<Movie>, viewModel: VodViewModel, onOp
             PosterCard(
                 title = group.primary.displayTitle,
                 posterUrl = group.primary.posterUrl,
+                artworkQuery = app.opentv.data.artwork.ArtworkQuery(group.primary.name,group.primary.year,app.opentv.data.artwork.MediaKind.MOVIE,group.primary.tmdbId),
                 subtitle = group.primary.year?.toString(),
                 rating = group.primary.rating,
                 qualityBadge = badge,
@@ -270,6 +271,7 @@ private fun SeriesCategoryGrid(series: List<Series>, onOpenSeries: (Series) -> U
             PosterCard(
                 title = item.displayTitle,
                 posterUrl = item.posterUrl,
+                artworkQuery = app.opentv.data.artwork.ArtworkQuery(item.name,item.year,app.opentv.data.artwork.MediaKind.TV,item.tmdbId),
                 subtitle = item.year?.toString(),
                 rating = item.rating,
                 onClick = { onOpenSeries(item) },
@@ -293,6 +295,7 @@ internal fun MoviePosterRow(title: String, movies: List<Movie>, onOpenMovie: (Mo
                 PosterCard(
                     title = movie.displayTitle,
                     posterUrl = movie.posterUrl,
+                    artworkQuery = app.opentv.data.artwork.ArtworkQuery(movie.name,movie.year,app.opentv.data.artwork.MediaKind.MOVIE,movie.tmdbId),
                     subtitle = movie.year?.toString(),
                     rating = movie.rating,
                     onClick = { onOpenMovie(movie) },
@@ -315,6 +318,7 @@ internal fun SeriesPosterRow(title: String, series: List<Series>, onOpenSeries: 
                 PosterCard(
                     title = item.displayTitle,
                     posterUrl = item.posterUrl,
+                artworkQuery = app.opentv.data.artwork.ArtworkQuery(item.name,item.year,app.opentv.data.artwork.MediaKind.TV,item.tmdbId),
                     subtitle = item.year?.toString(),
                     rating = item.rating,
                     onClick = { onOpenSeries(item) },
@@ -353,6 +357,7 @@ internal fun PosterCard(
     rating: Double? = null,
     qualityBadge: String? = null,
     progress: Float? = null,
+    artworkQuery: app.opentv.data.artwork.ArtworkQuery = app.opentv.data.artwork.ArtworkQuery(title,subtitle?.toIntOrNull()),
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "posterScale")
@@ -376,15 +381,10 @@ internal fun PosterCard(
                     else Modifier,
                 ),
         ) {
-            AsyncImage(
-                model = posterUrl,
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            app.opentv.ui.artwork.ProgrammeArtwork(artworkQuery,posterUrl,Modifier.fillMaxSize())
             rating?.takeIf { it > 0.0 }?.let {
                 Badge(
-                    text = "★ ${formatRating(it)}",
+                    text = "${formatRating(it)}/10",
                     modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
                 )
             }
@@ -666,5 +666,5 @@ private fun LoadingVod(message: String) {
 /** Poster shelf card width; the grid uses an adaptive min size close to this. */
 private val POSTER_WIDTH = 140.dp
 
-/** Rating to one decimal place, locale-independent (the "★" is drawn beside it). */
+/** Rating to one decimal place, locale-independent (displayed with a /10 suffix). */
 internal fun formatRating(rating: Double): String = String.format(java.util.Locale.US, "%.1f", rating)

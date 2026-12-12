@@ -5,6 +5,9 @@
  */
 package app.opentv.ui.settings
 
+import androidx.compose.foundation.clickable
+
+import app.opentv.ui.theme.tvFocus
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import app.opentv.ui.components.TvOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import app.opentv.ui.theme.SettingsMetrics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.opentv.R
 import app.opentv.core.ServiceLocator
@@ -78,19 +82,18 @@ fun ParentalControlsScreen(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.settings_parental_title), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         PinSection(pinIsSet = pinIsSet, onSetPin = settings::setPin, onClearPin = settings::clearPin)
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         Text(stringResource(R.string.parental_hidden_categories), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(6.dp))
@@ -104,7 +107,7 @@ fun ParentalControlsScreen(
 
         Card {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().tvFocus().clickable { settings.setHiddenUnlocked(!unlocked) }.padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -115,7 +118,7 @@ fun ParentalControlsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(checked = unlocked, onCheckedChange = settings::setHiddenUnlocked)
+                Switch(checked = unlocked, onCheckedChange = null, modifier = Modifier.tvFocus())
             }
         }
 
@@ -137,19 +140,19 @@ fun ParentalControlsScreen(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
             ) {
                 categories.forEach { group ->
+                    val toggle: (Boolean) -> Unit = { on ->
+                        settings.setHiddenCategories(hidden.toMutableSet().apply { if (on) add(group.key) else remove(group.key) })
+                    }
                     Card {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            Modifier.fillMaxWidth().tvFocus().clickable { toggle(group.key !in hidden) }.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(group.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                             Switch(
                                 checked = group.key in hidden,
-                                onCheckedChange = { on ->
-                                    val next = hidden.toMutableSet().apply { if (on) add(group.key) else remove(group.key) }
-                                    settings.setHiddenCategories(next)
-                                },
-                            )
+                                onCheckedChange = null,
+                             modifier = Modifier.tvFocus())
                         }
                     }
                 }
@@ -180,10 +183,10 @@ private fun PinSection(
                 Text(stringResource(R.string.parental_pin_is_set), style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = { editing = true; pin = ""; confirm = ""; error = null }) {
+                    OutlinedButton(onClick = { editing = true; pin = ""; confirm = ""; error = null }, modifier = Modifier.tvFocus()) {
                         Text(stringResource(R.string.parental_change_pin))
                     }
-                    OutlinedButton(onClick = onClearPin) { Text(stringResource(R.string.parental_remove_pin)) }
+                    OutlinedButton(onClick = onClearPin, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.parental_remove_pin)) }
                 }
             } else {
                 Text(
@@ -212,9 +215,9 @@ private fun PinSection(
                                 }
                             }
                         },
-                    ) { Text(stringResource(R.string.parental_save_pin)) }
+                     modifier = Modifier.tvFocus()) { Text(stringResource(R.string.parental_save_pin)) }
                     if (editing) {
-                        OutlinedButton(onClick = { editing = false; error = null }) { Text(stringResource(R.string.common_cancel)) }
+                        OutlinedButton(onClick = { editing = false; error = null }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_cancel)) }
                     }
                 }
             }
@@ -243,19 +246,19 @@ private fun PinGate(onCancel: () -> Unit, onSubmit: (String) -> Boolean) {
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(stringResource(R.string.parental_enter_pin), style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(SettingsMetrics.gap))
             PinField(stringResource(R.string.parental_pin), pin) { if (it.length <= 4) pin = it.filter(Char::isDigit) }
             if (error) {
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.parental_wrong_pin), color = MaterialTheme.colorScheme.error)
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(SettingsMetrics.gap))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     enabled = pin.length == 4,
                     onClick = { if (!onSubmit(pin)) { error = true; pin = "" } },
-                ) { Text(stringResource(R.string.parental_unlock)) }
-                OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.common_back)) }
+                 modifier = Modifier.tvFocus()) { Text(stringResource(R.string.parental_unlock)) }
+                OutlinedButton(onClick = onCancel, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_back)) }
             }
         }
     }

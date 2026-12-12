@@ -21,7 +21,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class OpenTvApp : Application(), ImageLoaderFactory {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var createdImageLoader: ImageLoader? = null
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, error ->
+            android.util.Log.e("ZenoStartup", "Background initialization failed: ${error.javaClass.simpleName}")
+            app.opentv.core.StatusBus.set("A background update could not finish. Your saved data is retained; retry from Settings.")
+        })
 
     /**
      * The app-wide Coil loader, tuned for a poster-and-logo heavy UI on a low-end TV box. The
@@ -38,7 +43,7 @@ class OpenTvApp : Application(), ImageLoaderFactory {
         ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizeBytes(minOf(24L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 10).toInt())
                     .build()
             }
             .diskCache {
@@ -49,7 +54,27 @@ class OpenTvApp : Application(), ImageLoaderFactory {
             }
             .crossfade(false)
             .allowRgb565(true)
-            .build()
+            .build().also { createdImageLoader = it }
+
+    private var diagnosticFlush: kotlinx.coroutines.Job? = null
+    fun flushDiagnostics() {
+        if (diagnosticFlush?.isActive == true) return
+        diagnosticFlush = appScope.launch(Dispatchers.IO) { app.opentv.core.StabilityDiagnostics.flush(this@OpenTvApp) }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        app.opentv.core.StabilityDiagnostics.record("memory_trim", level.toLong())
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) createdImageLoader?.memoryCache?.clear()
+        flushDiagnostics()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        createdImageLoader?.memoryCache?.clear()
+        app.opentv.core.StabilityDiagnostics.record("memory_low")
+        flushDiagnostics()
+    }
 
     // So notifications and any app-context resources use the chosen language too, not just the UI.
     override fun attachBaseContext(base: Context) {
@@ -58,6 +83,8 @@ class OpenTvApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        app.opentv.core.StabilityDiagnostics.install(this)
+        appScope.launch(Dispatchers.IO) { app.opentv.core.StabilityDiagnostics.readPreviousExit(this@OpenTvApp) }
         val graph = ServiceLocator.get(this)
         SyncWorker.schedule(this)
 
@@ -107,7 +134,7 @@ class OpenTvApp : Application(), ImageLoaderFactory {
             // refresh window are skipped), but it is what makes the free regional guide turn
             // itself on and download the first time — without waiting for the user to find
             // the refresh button. ensureFeeds + auto-enable-by-region + matcher all live here.
-            graph.epgRepository.syncAll(System.currentTimeMillis(), force = false)
+            graph.epgJobs.startIfDue()
         }
     }
 }

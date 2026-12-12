@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.onboarding
 
+import app.opentv.ui.theme.tvFocus
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -95,8 +96,8 @@ fun PhonePairingScreen(
                 )
                 Spacer(Modifier.height(24.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { server.start() }) { Text(stringResource(R.string.common_try_again)) }
-                    OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.pairing_type_here)) }
+                    Button(onClick = { server.start() }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_try_again)) }
+                    OutlinedButton(onClick = onCancel, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.pairing_type_here)) }
                 }
             }
 
@@ -169,7 +170,7 @@ private fun Listening(session: PairingServer.Session, onCancel: () -> Unit) {
             Text(session.shortUrl, style = MaterialTheme.typography.titleLarge)
 
             Spacer(Modifier.height(32.dp))
-            OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.pairing_type_on_tv)) }
+            OutlinedButton(onClick = onCancel, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.pairing_type_on_tv)) }
         }
     }
 }

@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.settings
 
+import app.opentv.ui.theme.tvFocus
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,10 +35,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.opentv.ui.theme.SettingsMetrics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.opentv.R
 import app.opentv.ui.ProfilesViewModel
-import app.opentv.ui.channels.OnScreenKeyboard
 
 /**
  * Who's watching. Add, rename, remove and switch between local profiles; the active one decides
@@ -70,17 +71,16 @@ fun ProfilesScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.profiles_title), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.weight(1f))
-            Button(onClick = { editing = NEW }) { Text(stringResource(R.string.profiles_add)) }
+            Button(onClick = { editing = NEW }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.profiles_add)) }
             Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -108,11 +108,11 @@ fun ProfilesScreen(
                             }
                         }
                         if (!active) {
-                            TextButton(onClick = { viewModel.select(profile.id) }) { Text(stringResource(R.string.profiles_use)) }
+                            TextButton(onClick = { viewModel.select(profile.id) }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.profiles_use)) }
                         }
-                        TextButton(onClick = { editing = profile.id }) { Text(stringResource(R.string.profiles_rename)) }
+                        TextButton(onClick = { editing = profile.id }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.profiles_rename)) }
                         if (profile.id != 1L) {
-                            TextButton(onClick = { viewModel.remove(profile.id) }) { Text(stringResource(R.string.common_remove)) }
+                            TextButton(onClick = { viewModel.remove(profile.id) }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_remove)) }
                         }
                     }
                 }
@@ -132,7 +132,7 @@ private fun NameEntry(
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(heading, style = MaterialTheme.typography.headlineMedium)
@@ -143,17 +143,13 @@ private fun NameEntry(
                 color = MaterialTheme.colorScheme.primary,
             )
             Spacer(Modifier.weight(1f))
-            Button(enabled = name.isNotBlank(), onClick = { onSave(name) }) { Text(stringResource(R.string.common_save)) }
+            Button(enabled = name.isNotBlank(), onClick = { onSave(name) }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_save)) }
             Spacer(Modifier.width(12.dp))
-            OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) }
+            OutlinedButton(onClick = onCancel, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_cancel)) }
         }
         Spacer(Modifier.height(24.dp))
-        OnScreenKeyboard(
-            onKey = { if (name.length < 24) name += it },
-            onSpace = { if (name.length < 24) name += " " },
-            onBackspace = { name = name.dropLast(1) },
-            onClear = { name = "" },
-        )
+        app.opentv.ui.components.TvOutlinedTextField(name, { name = it.take(24) },
+            label = { Text(heading) }, singleLine = true, modifier = Modifier.fillMaxWidth())
     }
 }
 

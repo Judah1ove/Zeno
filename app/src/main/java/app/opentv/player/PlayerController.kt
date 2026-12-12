@@ -113,7 +113,10 @@ class PlayerController(
     private val _tracks = MutableStateFlow(Tracks.EMPTY)
     val tracks: StateFlow<Tracks> = _tracks.asStateFlow()
 
+    private var released = false
+    private var requestGeneration = 0L
     private var switchJob: Job? = null
+    private var restartJob: Job? = null
     private var current: Request? = null
     private var consecutiveFailures = 0
 
@@ -216,10 +219,13 @@ class PlayerController(
         .apply {
             addListener(object : Player.Listener {
                 override fun onTracksChanged(tracks: Tracks) {
+                    if (released) return
                     _tracks.value = tracks
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (released) return
+                    app.opentv.core.StabilityDiagnostics.record("player_state", playbackState.toLong(), requestGeneration)
                     val title = current?.title.orEmpty()
                     _state.value = when (playbackState) {
                         Player.STATE_BUFFERING -> State.Buffering(title)
@@ -234,6 +240,9 @@ class PlayerController(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (released) return
+                    val generation = requestGeneration
+                    app.opentv.core.StabilityDiagnostics.record("player_error", error.errorCode.toLong(), generation)
                     consecutiveFailures++
                     val request = current
                     _state.value = State.Error(
@@ -244,9 +253,10 @@ class PlayerController(
                     // One silent restart covers the common case of a provider dropping the
                     // connection when another device on the account starts streaming.
                     if (consecutiveFailures < MAX_AUTO_RESTARTS && request != null) {
-                        scope.launch {
+                        restartJob?.cancel()
+                        restartJob = scope.launch {
                             delay(AUTO_RESTART_DELAY_MILLIS)
-                            if (current == request) play(request, debounce = false)
+                            if (!released && requestGeneration == generation && current == request) play(request, debounce = false, automaticRetry = true)
                         }
                     }
                 }
@@ -259,16 +269,17 @@ class PlayerController(
      * @param debounce when true (the default for channel surfing) the switch waits briefly so
      * that rapid presses collapse into a single tune. Pass false for a deliberate selection.
      */
-    fun play(request: Request, debounce: Boolean = true) {
+    fun play(request: Request, debounce: Boolean = true, automaticRetry: Boolean = false) {
         // Cancelling here is what makes fast channel-changing safe: the previous switch never
         // reaches the player, so we never stack prepares.
+        if (released) return
+        val generation = ++requestGeneration
         switchJob?.cancel()
-        current = request
-
+        if (!automaticRetry) { restartJob?.cancel(); consecutiveFailures = 0 }
         switchJob = scope.launch {
             if (debounce) delay(switchDebounceMillis)
-
-            consecutiveFailures = 0
+            if (released || requestGeneration != generation) return@launch
+            current = request
             httpFactory.setDefaultRequestProperties(mapOf("User-Agent" to request.userAgent))
             _state.value = State.Buffering(request.title)
 
@@ -311,6 +322,7 @@ class PlayerController(
      * first available subtitle track; Off disables text entirely.
      */
     fun setSubtitlesEnabled(enabled: Boolean) {
+        if (released) return
         if (!enabled) {
             disableText()
             return
@@ -330,6 +342,7 @@ class PlayerController(
 
     /** Force a specific audio or text track on (used by the in-player pickers). */
     fun selectTrack(group: Tracks.Group, trackIndex: Int) {
+        if (released) return
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIndex))
             .setTrackTypeDisabled(group.type, false)
@@ -338,6 +351,7 @@ class PlayerController(
 
     /** Turn subtitles off entirely. */
     fun disableText() {
+        if (released) return
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -345,22 +359,30 @@ class PlayerController(
     }
 
     fun seekBackward() {
-        if (player.isCurrentMediaItemSeekable) player.seekBack()
+        if (!released && player.isCurrentMediaItemSeekable) player.seekBack()
     }
 
     fun seekForward() {
-        if (player.isCurrentMediaItemSeekable) player.seekForward()
+        if (!released && player.isCurrentMediaItemSeekable) player.seekForward()
     }
 
-    val isSeekable: Boolean get() = player.isCurrentMediaItemSeekable
+    val isSeekable: Boolean get() = !released && player.isCurrentMediaItemSeekable
 
     private fun firstSupportedIndex(group: Tracks.Group): Int {
         for (i in 0 until group.length) if (group.isTrackSupported(i)) return i
         return 0
     }
 
-    fun stop() {
+    /** Invalidate delayed switches/retries without clearing a retained media item. */
+    fun cancelPendingPlayback() {
+        requestGeneration++
+        restartJob?.cancel()
         switchJob?.cancel()
+    }
+
+    fun stop() {
+        if (released) return
+        cancelPendingPlayback()
         current = null
         player.stop()
         player.clearMediaItems()
@@ -368,8 +390,14 @@ class PlayerController(
     }
 
     fun release() {
-        switchJob?.cancel()
+        if (released) return
+        released = true
+        cancelPendingPlayback()
+        current = null
         player.release()
+        _tracks.value = Tracks.EMPTY
+        _state.value = State.Idle
+        app.opentv.core.StabilityDiagnostics.record("player_released")
     }
 
     private companion object {

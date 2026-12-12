@@ -5,6 +5,7 @@
  */
 package app.opentv.update
 
+import app.opentv.ui.theme.tvFocus
 import android.app.Application
 import android.content.Context
 import androidx.compose.foundation.layout.Column
@@ -45,12 +46,12 @@ fun UpdateGate(viewModel: UpdateViewModel = viewModel()) {
 
         is UpdateUiState.Available -> AlertDialog(
             onDismissRequest = viewModel::dismiss,
-            confirmButton = { TextButton(onClick = viewModel::install) { Text("Update") } },
-            dismissButton = { TextButton(onClick = viewModel::dismiss) { Text("Later") } },
+            confirmButton = { TextButton(onClick = viewModel::install, modifier = Modifier.tvFocus()) { Text("Update") } },
+            dismissButton = { TextButton(onClick = viewModel::dismiss, modifier = Modifier.tvFocus()) { Text("Later") } },
             title = { Text("Update available") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("OpenTV ${s.update.versionName} is available. You have ${BuildConfig.VERSION_NAME}.")
+                    Text("Zeno ${s.update.versionName} is available. You have ${BuildConfig.VERSION_NAME}.")
                     if (s.update.notes.isNotBlank()) {
                         Text(
                             text = s.update.notes,
@@ -84,8 +85,8 @@ fun UpdateGate(viewModel: UpdateViewModel = viewModel()) {
 
         is UpdateUiState.Failed -> AlertDialog(
             onDismissRequest = viewModel::dismiss,
-            confirmButton = { TextButton(onClick = viewModel::install) { Text("Retry") } },
-            dismissButton = { TextButton(onClick = viewModel::dismiss) { Text("Close") } },
+            confirmButton = { TextButton(onClick = viewModel::install, modifier = Modifier.tvFocus()) { Text("Retry") } },
+            dismissButton = { TextButton(onClick = viewModel::dismiss, modifier = Modifier.tvFocus()) { Text("Close") } },
             title = { Text("Update failed") },
             text = { Text("Could not download the update. Check the connection and try again.") },
         )

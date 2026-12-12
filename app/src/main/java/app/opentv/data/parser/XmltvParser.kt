@@ -125,6 +125,7 @@ object XmltvParser {
         var iconUrl: String? = null
         var season: Int? = null
         var episode: Int? = null
+        var releaseYear: Int? = null
 
         var depth = 1
         while (depth > 0) {
@@ -144,6 +145,7 @@ object XmltvParser {
                         "icon" -> {
                             if (iconUrl == null) iconUrl = parser.getAttributeValue(null, "src")
                         }
+                        "date" -> { releaseYear=parser.nextText().take(4).toIntOrNull()?.takeIf { it in 1888..2100 }; depth-- }
                         "episode-num" -> {
                             val system = parser.getAttributeValue(null, "system")
                             val value = parser.nextText().trim()
@@ -180,6 +182,7 @@ object XmltvParser {
             season = season,
             episode = episode,
             iconUrl = iconUrl?.takeIf { it.isNotEmpty() },
+            releaseYear = releaseYear,
         )
     }
 

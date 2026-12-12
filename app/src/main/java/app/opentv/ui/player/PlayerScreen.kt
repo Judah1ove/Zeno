@@ -5,6 +5,8 @@
  */
 package app.opentv.ui.player
 
+
+import app.opentv.ui.theme.tvFocus
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -19,6 +21,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,7 +58,6 @@ import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -64,6 +66,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.window.Dialog
+import app.opentv.data.model.StreamKind
+import app.opentv.data.parser.ChannelNameNormalizer
+import app.opentv.ui.settings.ParentalControlsScreen
+import kotlinx.coroutines.Job
+import android.os.SystemClock
+import android.view.ViewConfiguration
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +95,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -113,25 +126,27 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
 import java.util.Locale
 
 /**
- * Full-screen live playback.
- *
- * The video fills the screen with no chrome. A single control bar slides up from the bottom and
- * holds everything — transport (play/pause, rewind, forward), and pickers for subtitles, audio,
- * quality and aspect ratio. It hides after a few seconds and any remote button brings it back.
- * Nothing is ever left permanently painted over the picture.
- *
- * Subtitles and audio come from the actual tracks in the stream ([PlayerController.tracks]) and
- * are selected explicitly — that is the fix for "captions on but nothing shows", which happens
- * when the renderer is merely enabled and left to guess a language.
+ * Fullscreen live playback with independently layered information, options and pickers.
+ * Overlay transitions never tune, stop or rebuild the retained Media3 player.
+ * Existing subtitle/audio/quality/aspect and recording actions remain connected below.
  */
 @OptIn(UnstableApi::class)
 @Composable
+fun PlayerScreen(channelId: Long?, onBack: () -> Unit) =
+    PlayerScreen(channelId, onBack, renderVideo = true)
+
+@OptIn(UnstableApi::class)
+@Composable
+@kotlin.OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 fun PlayerScreen(
     channelId: Long?,
     onBack: () -> Unit,
+    renderVideo:Boolean,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -139,18 +154,14 @@ fun PlayerScreen(
     val settings = remember { graph.settings }
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     val subtitlesDefault by settings.subtitlesEnabled.collectAsState()
-    val controller = remember {
-        PlayerController(
-            context, scope, graph.streamingHttpClient,
-            subtitlesEnabled = settings.subtitlesEnabled.value,
-            // Opt-in shallow DVR so the transport's pause/rewind actually holds on a live stream.
-            dvr = settings.livePauseEnabled.value,
-        )
-    }
+    val liveSession: app.opentv.player.LivePlaybackSession = androidx.lifecycle.viewmodel.compose.viewModel(
+        viewModelStoreOwner = context.findActivity() as androidx.lifecycle.ViewModelStoreOwner)
+    val controller = liveSession.controller
+    LaunchedEffect(controller) { liveSession.fullscreen = true; controller.player.volume = 1f; controller.player.playWhenReady = true }
     val state by controller.state.collectAsState()
     val tracks by controller.tracks.collectAsState()
     // What's recording right now, so the Record button can show as armed for this channel.
-    val activeRecordings by graph.recordingRepository.observeActive().collectAsState(initial = emptyList())
+    val activeRecordings by remember { graph.recordingRepository.observeActive() }.collectAsState(initial = emptyList())
 
     // Hold the screen awake while the player is on screen. A view-level keepScreenOn flag isn't
     // reliable on every TV box, so we set the window flag on the Activity directly — that's what
@@ -163,7 +174,6 @@ fun PlayerScreen(
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             view.keepScreenOn = false
-            controller.release()
             scope.cancel()
         }
     }
@@ -177,8 +187,30 @@ fun PlayerScreen(
     var paused by remember { mutableStateOf(false) }
     var resizeMode by remember { mutableIntStateOf(settings.playerResizeMode.value) }
 
-    var controlsVisible by remember { mutableStateOf(true) }
-    var panel by remember { mutableStateOf(Panel.NONE) }
+    val overlay = remember { PlayerOverlayState() }
+    var focusedAction by remember { mutableIntStateOf(0) }
+    val okPress = remember { RemoteOkPress(ViewConfiguration.getLongPressTimeout().toLong()) }
+    var okHoldJob by remember { mutableStateOf<Job?>(null) }
+    var backDown by remember { mutableStateOf(false) }
+    var currentChannel by remember { mutableStateOf<Channel?>(null) }
+    var recentChannels by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val categories by remember { graph.catalogRepository.observeCategories(StreamKind.LIVE) }.collectAsState(initial = emptyList())
+    val favourites by remember { graph.catalogRepository.observeFavouriteChannels() }.collectAsState(initial = emptyList())
+    val hiddenCategories by settings.hiddenCategories.collectAsState()
+    val hiddenUnlocked by settings.hiddenUnlocked.collectAsState()
+    val programmes by remember(nowMillis / 60_000L) { graph.epgRepository.observeNow(nowMillis) }.collectAsState(initial = emptyList())
+    val currentProgramme = currentChannel?.epgCandidates?.firstNotNullOfOrNull { id -> programmes.firstOrNull { it.epgChannelId == id } }
+    val currentCategory = categories.firstOrNull { it.sourceId == currentChannel?.sourceId && it.id == currentChannel?.categoryId }?.name
+    fun channelAllowed(channel: Channel): Boolean {
+        if (channel.hidden) return false
+        val cat = categories.firstOrNull { it.sourceId == channel.sourceId && it.id == channel.categoryId }
+        val key = cat?.let { ChannelNameNormalizer.normalize(it.name).groupKey.ifEmpty { it.id } }
+        return hiddenUnlocked || key !in hiddenCategories
+    }
+    LaunchedEffect(Unit) { while (true) { nowMillis = System.currentTimeMillis(); delay(1_000) } }
+    val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+    LaunchedEffect(Unit) { inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
     var channelListVisible by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
     // Offered once per session the first time the user records here while OpenTV isn't exempt from
@@ -207,43 +239,80 @@ fun PlayerScreen(
     val rootFocus = remember { FocusRequester() }
     val listFocus = remember { FocusRequester() }
 
-    // The channel list you were browsing, for channel up/down and the in-player list. Snapshotted
-    // on entry so it doesn't shift under you mid-session.
-    val queue = remember { PlaybackQueue.items }
-
-    fun reveal() {
-        controlsVisible = true
-        interaction++
+    DisposableEffect(view) {
+        val observer = android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (!hasFocus) { okHoldJob?.cancel(); okPress.cancel(); backDown = false }
+        }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(observer)
+        onDispose {
+            if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnWindowFocusChangeListener(observer)
+            okHoldJob?.cancel(); okPress.cancel()
+        }
     }
 
+    // The channel list you were browsing, for channel up/down and the in-player list. Snapshotted
+    // on entry so it doesn't shift under you mid-session.
+    var queue by remember { mutableStateOf(PlaybackQueue.items) }
+    LaunchedEffect(Unit) {
+        if(queue.isEmpty()) {
+            try {
+                // Cold startup can enter playback before the Guide has supplied a zap list.
+                // Populate it from cached channels independently of tuning and EPG loading.
+                val cached=withContext(Dispatchers.Default) {
+                    val channels=graph.catalogRepository.observeChannels().first()
+                    val categoryKeys=graph.catalogRepository.observeCategories(StreamKind.LIVE).first()
+                        .associate { (it.sourceId to it.id) to ChannelNameNormalizer.normalize(it.name).groupKey.ifEmpty {it.id} }
+                    val hidden=settings.hiddenCategories.value
+                    channels.filter {settings.hiddenUnlocked.value || categoryKeys[it.sourceId to it.categoryId] !in hidden}
+                        .groupBy {if(it.groupKey.isEmpty()) it.id else it.groupKey}.values
+                        .map {it.maxBy {channel->channel.qualityRank}}
+                        .map {PlaybackQueue.Item(it.id,it.shownName,it.logoUrl,it.number)}
+                }
+                queue=cached
+                PlaybackQueue.items=cached
+            } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+            catch(error:Exception) {
+                android.util.Log.w("ZenoPlayback","Cached channel list could not load: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun reveal() { overlay.information(); interaction++ }
+
+    var tuneJob by remember { mutableStateOf<Job?>(null) }
+    var lookupJob by remember { mutableStateOf<Job?>(null) }
+    var lookupError by remember { mutableStateOf<String?>(null) }
     fun tuneTo(channel: Channel) {
         currentId = channel.id
+        currentChannel = channel
         paused = false
-        settings.lastChannelId = channel.id
-        scope.launch {
-            val source = graph.sourceRepository.byId(channel.sourceId)
-            // Xtream/M3U carry a ready URL; a Stalker channel's URL is minted here from its cmd.
-            val url = graph.catalogRepository.resolvePlaybackUrl(channel, source)
-            controller.play(
-                PlayerController.Request(
-                    url = url,
-                    title = channel.shownName,
-                    userAgent = source?.userAgent ?: "OpenTV/0.1 (Android)",
-                    isLive = true,
-                ),
-                debounce = false,
-            )
-        }
+        tuneJob?.cancel()
+        tuneJob=scope.launch { liveSession.tune(channel, debounce = false) }
     }
 
     fun playChannelId(id: Long) {
         // Remember where we came from so "Last channel" can bounce straight back. Quality switches
         // go through tuneTo directly, so they never count as a channel change here.
-        currentId?.let { if (it != id) previousId = it }
-        scope.launch {
-            val channel = graph.catalogRepository.channel(id) ?: return@launch
-            variants = graph.catalogRepository.variants(channel)
-            tuneTo(variants.firstOrNull { it.id == channel.id } ?: channel)
+        currentId?.let {
+            if (it != id) {
+                previousId = it
+                currentChannel?.let { channel -> recentChannels = (listOf(channel) + recentChannels).distinctBy { entry -> entry.id }.take(20) }
+            }
+        }
+        lookupJob?.cancel();tuneJob?.cancel()
+        lookupJob=scope.launch {
+            lookupError=null
+            try {
+                val channel=graph.catalogRepository.channel(id)
+                if(channel==null) { lookupError="The saved channel is no longer available. Retry or press Back to open the guide.";return@launch }
+                // Tune first; quality metadata must never delay starting the stream.
+                tuneTo(channel)
+                variants=graph.catalogRepository.variants(channel)
+            } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+            catch(error:Exception) {
+                lookupError="Unable to load this channel. Please try again."
+                android.util.Log.e("ZenoPlayback","Channel lookup failed: ${error.javaClass.simpleName}")
+            }
         }
     }
 
@@ -271,9 +340,7 @@ fun PlayerScreen(
 
     LaunchedEffect(channelId) {
         val id = channelId ?: return@LaunchedEffect
-        val channel = graph.catalogRepository.channel(id) ?: return@LaunchedEffect
-        variants = graph.catalogRepository.variants(channel)
-        tuneTo(variants.firstOrNull { it.id == channel.id } ?: channel)
+        playChannelId(id)
     }
 
     // Sleep timer: when the armed deadline passes, stop and leave the player. Re-arming from
@@ -290,50 +357,42 @@ fun PlayerScreen(
 
     // Apply the saved captions default once the stream's tracks arrive. Only auto-selects when
     // nothing is chosen yet, so it never overrides a track the user picked by hand.
-    LaunchedEffect(tracks) {
+    LaunchedEffect(tracks,subtitlesDefault,controller) {
         val hasText = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT }
         val textChosen = tracks.groups.any { g ->
             g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { g.isTrackSelected(it) }
         }
-        if (subtitlesDefault && hasText && !textChosen) controller.setSubtitlesEnabled(true)
+        if (!subtitlesDefault) controller.setSubtitlesEnabled(false)
+        else if (hasText && !textChosen) controller.setSubtitlesEnabled(true)
     }
 
-    // Auto-hide the bar after a few seconds — but never while paused or with a picker open.
-    LaunchedEffect(controlsVisible, interaction, state, paused, panel) {
-        if (controlsVisible && !paused && panel == Panel.NONE &&
-            state is PlayerController.State.Playing
-        ) {
+    // Only INFORMATION times out. Expanded options and submenus have no inactivity timer.
+    LaunchedEffect(overlay.level, overlay.panel, interaction) {
+        if (overlay.level == OverlayLevel.INFORMATION && overlay.panel == PlayerPanel.NONE) {
             delay(CONTROLS_TIMEOUT_MILLIS)
-            controlsVisible = false
+            overlay.timeout()
         }
     }
-
-    // Focus: a picker's first row when one is open, otherwise the bar, otherwise the full-screen
-    // catcher (so the next remote press brings the bar back).
-    LaunchedEffect(controlsVisible, panel) {
-        if (controlsVisible) {
-            delay(40)
-            runCatching { if (panel != Panel.NONE) panelFocus.requestFocus() else barFocus.requestFocus() }
-        } else {
-            runCatching { rootFocus.requestFocus() }
-        }
-    }
-
-    // Back steps back out one layer at a time — channel list, then picker, then the control bar —
-    // and only leaves the player once nothing is on screen. From immersive it's a single press out,
-    // so it never traps you, but it also no longer throws you all the way to the guide just because
-    // you wanted to dismiss the bar.
-    BackHandler {
-        when {
-            channelListVisible -> channelListVisible = false
-            panel != Panel.NONE -> panel = Panel.NONE
-            controlsVisible -> controlsVisible = false
-            else -> {
-                controller.stop()
-                onBack()
+    LaunchedEffect(overlay.level, overlay.panel, channelListVisible) {
+        withFrameNanos { }
+        runCatching {
+            when {
+                channelListVisible -> Unit
+                overlay.panel != PlayerPanel.NONE -> panelFocus.requestFocus()
+                overlay.level == OverlayLevel.OPTIONS -> barFocus.requestFocus()
+                else -> rootFocus.requestFocus()
             }
         }
     }
+    fun backOneLevel() {
+        okHoldJob?.cancel(); okPress.cancel()
+        when {
+            channelListVisible -> channelListVisible = false
+            overlay.back() -> interaction++
+            else -> { liveSession.fullscreenBackAt=android.os.SystemClock.uptimeMillis(); liveSession.returnToGuide(); onBack() }
+        }
+    }
+    BackHandler { backOneLevel() }
 
     // Number entry: once digits stop coming, jump to that channel number in the browsing list.
     LaunchedEffect(numberEntry) {
@@ -350,61 +409,97 @@ fun PlayerScreen(
         if (channelListVisible) {
             delay(40)
             runCatching { listFocus.requestFocus() }
-        } else if (!controlsVisible) {
+        } else if (overlay.level != OverlayLevel.OPTIONS) {
             runCatching { rootFocus.requestFocus() }
+        }
+    }
+
+    val actions = buildList {
+        add(PlayerMenuAction(stringResource(R.string.zeno_program_details)) { overlay.panel = PlayerPanel.INFO })
+        add(PlayerMenuAction(stringResource(R.string.zeno_recent_channels)) { overlay.panel = PlayerPanel.RECENT })
+        add(PlayerMenuAction(stringResource(R.string.guide_favourites)) { overlay.panel = PlayerPanel.FAVOURITES })
+        add(PlayerMenuAction(stringResource(R.string.player_subtitles)) { overlay.panel = PlayerPanel.SUBTITLES })
+        add(PlayerMenuAction(stringResource(R.string.player_audio)) { overlay.panel = PlayerPanel.AUDIO })
+        if (variants.size > 1) add(PlayerMenuAction(stringResource(R.string.player_quality)) { overlay.panel = PlayerPanel.QUALITY })
+        add(PlayerMenuAction(stringResource(R.string.player_aspect)) { overlay.panel = PlayerPanel.ASPECT })
+        add(PlayerMenuAction(stringResource(if (activeRecordings.any { it.channelId == currentId }) R.string.rec_stop_recording else R.string.player_record)) { toggleRecord() })
+        add(PlayerMenuAction(stringResource(R.string.zeno_parental_controls)) { overlay.panel = PlayerPanel.PARENTAL })
+        add(PlayerMenuAction(stringResource(R.string.zeno_player_more_options)) { overlay.panel = PlayerPanel.MORE })
+    }
+    fun okAction(action: OkAction) {
+        when (action) {
+            OkAction.LONG -> { overlay.expand(); interaction++ }
+            OkAction.SHORT -> {
+                if (overlay.level == OverlayLevel.OPTIONS) actions.getOrNull(focusedAction)?.onClick?.invoke()
+                else reveal()
+                interaction++
+            }
+            OkAction.NONE -> Unit
         }
     }
 
     Box(
         Modifier
+            .testTag("fullscreen-player")
             .fillMaxSize()
-            .background(Color.Black)
+            .background(if(renderVideo) Color.Black else Color.Transparent)
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val down = event.type == KeyEventType.KeyDown
+                val up = event.type == KeyEventType.KeyUp
+                if (event.key == Key.Back || event.key == Key.Escape) {
+                    if (down && !backDown) { backDown = true; backOneLevel() }
+                    if (up) backDown = false
+                    return@onPreviewKeyEvent true
+                }
+                val ok = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                if (ok && overlay.panel == PlayerPanel.NONE && !channelListVisible) {
+                    if (down) {
+                        if (!okPress.isDown) {
+                            okPress.down(event.nativeKeyEvent.eventTime)
+                            okHoldJob = scope.launch {
+                                delay(ViewConfiguration.getLongPressTimeout().toLong())
+                                okAction(okPress.hold(SystemClock.uptimeMillis()))
+                            }
+                        }
+                        okAction(okPress.hold(event.nativeKeyEvent.eventTime))
+                    }
+                    if (up) { okHoldJob?.cancel(); okAction(okPress.up(event.nativeKeyEvent.eventTime)) }
+                    return@onPreviewKeyEvent true
+                }
+                if (!down) return@onPreviewKeyEvent false
+                if (overlay.panel != PlayerPanel.NONE || channelListVisible || overlay.level == OverlayLevel.OPTIONS) {
+                    interaction++
+                    return@onPreviewKeyEvent false
+                }
                 val digit = keyToDigit(event.key)
                 when {
-                    // Never swallow Back/Escape — they must reach the back handler.
-                    event.key == Key.Back || event.key == Key.Escape -> false
-                    // Typing a channel number jumps to it, TiviMate-style.
-                    digit != null -> {
-                        numberEntry = (numberEntry + digit).take(4)
-                        reveal(); interaction++; true
-                    }
-                    // A picker or the channel list owns the whole d-pad while it's up.
-                    channelListVisible || panel != Panel.NONE -> {
-                        interaction++
-                        false
-                    }
-                    // Channel up/down works whether or not the bar is showing — this remote has no
-                    // CH+/CH- keys, so up/down IS the channel changer. Each zap flashes the bar as a
-                    // channel banner, then it auto-hides.
+                    digit != null -> { numberEntry = (numberEntry + digit).take(4); reveal(); true }
                     event.key == Key.DirectionUp || event.key == Key.ChannelUp -> { zapBy(-1); reveal(); true }
                     event.key == Key.DirectionDown || event.key == Key.ChannelDown -> { zapBy(1); reveal(); true }
-                    // With the bar up, left/right drive its buttons; let them through.
-                    controlsVisible -> {
-                        interaction++
-                        false
-                    }
-                    // Immersive: left opens the channel list, right the quality picker.
                     event.key == Key.DirectionLeft -> { if (queue.isNotEmpty()) channelListVisible = true; true }
                     event.key == Key.DirectionRight -> {
-                        if (variants.size > 1) { reveal(); panel = Panel.QUALITY }; true
+                        if (variants.size > 1) { overlay.expand(); overlay.panel = PlayerPanel.QUALITY }; true
                     }
-                    else -> { reveal(); true }
+                    else -> false
                 }
             }
             .focusRequester(rootFocus)
             .focusable()
             .pointerInput(Unit) {
-                detectTapGestures { if (controlsVisible) controlsVisible = false else reveal() }
+                detectTapGestures(onLongPress = { overlay.expand(); interaction++ }, onTap = {
+                    if (overlay.visible) overlay.hide() else reveal()
+                })
             },
     ) {
-        AndroidView(
+        if(renderVideo) AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = controller.player
                     useController = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     subtitleView?.setUserDefaultStyle()
                     subtitleView?.setUserDefaultTextSize()
                     layoutParams = ViewGroup.LayoutParams(
@@ -430,16 +525,15 @@ fun PlayerScreen(
             }
         }
 
-        when (val current = state) {
-            is PlayerController.State.Buffering -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Spacer(Modifier.height(16.dp))
-                        Text(current.title, color = Color.White)
-                    }
-                }
+        val preparationFailure=lookupError ?: liveSession.preparationError
+        if(preparationFailure!=null) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.8f)),contentAlignment=Alignment.Center) {
+            Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                Text(preparationFailure,color=Color.White)
+                Button(onClick={ (currentId ?: channelId)?.let(::playChannelId) },modifier=Modifier.tvFocus()) {Text("Try Again")}
             }
+        }
+        when (val current = state) {
+            is PlayerController.State.Buffering -> ChannelBufferingIndicator()
 
             is PlayerController.State.Error -> {
                 Box(
@@ -460,7 +554,7 @@ fun PlayerScreen(
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(24.dp))
-                        Button(onClick = { controller.retry() }) { Text(stringResource(R.string.common_try_again)) }
+                        Button(onClick = { controller.retry() }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_try_again)) }
                     }
                 }
             }
@@ -468,117 +562,73 @@ fun PlayerScreen(
             else -> Unit
         }
 
-        val channelTitle = when (val s = state) {
-            is PlayerController.State.Buffering -> s.title
-            is PlayerController.State.Playing -> s.title
-            is PlayerController.State.Error -> s.title
-            else -> ""
-        }
-
-        AnimatedVisibility(
-            visible = controlsVisible && !inPip,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.9f))))
-                    // Keep the controls clear of the phone/tablet system nav bar (and the side nav
-                    // bar / display cutout in landscape). Zero on a TV, so the 10-foot layout is
-                    // unchanged; the gradient above stays full-bleed to the screen edge.
-                    .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                    )
-                    .padding(horizontal = 28.dp, vertical = 20.dp),
-            ) {
-                // The open picker sits above the transport row.
-                if (panel != Panel.NONE) {
-                    OptionPanel(
-                        panel = panel,
-                        controller = controller,
-                        settings = settings,
-                        tracks = tracks,
-                        variants = variants,
-                        currentId = currentId,
-                        resizeMode = resizeMode,
-                        onResize = { resizeMode = it; settings.setPlayerResizeMode(it) },
-                        onTune = { tuneTo(it) },
-                        firstFocus = panelFocus,
-                        onDone = { panel = Panel.NONE; interaction++ },
-                    )
-                    Spacer(Modifier.height(16.dp))
+        if (!inPip) {
+            PlayerOverlayChrome(overlay, currentChannel, currentProgramme, currentCategory, nowMillis,
+                actions, barFocus, focusIndex = focusedAction, onActionFocus = { focusedAction = it }, onInteraction = { interaction++ })
+            if (overlay.panel != PlayerPanel.NONE && overlay.panel != PlayerPanel.PARENTAL) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    Box(Modifier.align(Alignment.TopStart).padding(start = maxWidth * .022f, top = maxHeight * .213f + 78.dp)) {
+                        when (overlay.panel) {
+                            PlayerPanel.SUBTITLES, PlayerPanel.AUDIO, PlayerPanel.QUALITY, PlayerPanel.ASPECT -> OptionPanel(
+                                panel = overlay.panel, controller = controller, settings = settings, tracks = tracks,
+                                variants = variants, currentId = currentId, resizeMode = resizeMode,
+                                onResize = { resizeMode = it; settings.setPlayerResizeMode(it) }, onTune = { tuneTo(it) },
+                                firstFocus = panelFocus, onDone = { overlay.panel = PlayerPanel.NONE; interaction++ })
+                            else -> Column(Modifier.widthIn(max = 580.dp).playerFrame().padding(18.dp)
+                                .heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                                when (overlay.panel) {
+                                    PlayerPanel.INFO -> {
+                                        Text(currentProgramme?.title ?: context.getString(R.string.zeno_player_no_guide), color = Color.White,
+                                            style = MaterialTheme.typography.titleLarge)
+                                        currentProgramme?.let {
+                                            Text("${playerClock(it.startUtcMillis)} – ${playerClock(it.endUtcMillis)}", color = PlayerMuted)
+                                            Text(it.description.orEmpty(), color = PlayerMuted, modifier = Modifier.padding(vertical = 12.dp))
+                                        }
+                                        OptionRow(stringResource(R.string.common_done), false, { overlay.panel = PlayerPanel.NONE }, panelFocus)
+                                    }
+                                    PlayerPanel.RECENT, PlayerPanel.FAVOURITES -> {
+                                        val list = if (overlay.panel == PlayerPanel.RECENT) recentChannels.filter(::channelAllowed)
+                                            .map { PlaybackQueue.Item(it.id, it.shownName, it.logoUrl, it.number) }
+                                            else favourites.filter(::channelAllowed).map { PlaybackQueue.Item(it.id, it.shownName, it.logoUrl, it.number) }
+                                        if (overlay.panel == PlayerPanel.FAVOURITES) {
+                                            val channel = currentChannel
+                                            val favourite = favourites.any { it.id == currentId }
+                                            OptionRow(stringResource(if (favourite) R.string.common_remove_favourite else R.string.common_favourite), favourite, {
+                                                channel?.let { scope.launch { graph.catalogRepository.setChannelFavourite(it.id, !favourite) } }
+                                            }, panelFocus)
+                                        }
+                                        if (list.isEmpty()) {
+                                            Text(stringResource(R.string.player_none_available), color = PlayerMuted, modifier = Modifier.padding(12.dp))
+                                        }
+                                        list.forEachIndexed { index, item -> ChannelListRow(item, item.id == currentId,
+                                            if (index == 0 && overlay.panel == PlayerPanel.RECENT) panelFocus else null,
+                                            onClick = { playChannelId(item.id); overlay.panel = PlayerPanel.NONE; interaction++ }) }
+                                        if (list.isEmpty() && overlay.panel == PlayerPanel.RECENT) {
+                                            OptionRow(stringResource(R.string.common_done), false, { overlay.panel = PlayerPanel.NONE }, panelFocus)
+                                        }
+                                    }
+                                    PlayerPanel.MORE -> {
+                                        OptionRow(stringResource(if (paused) R.string.common_play else R.string.player_pause), paused, {
+                                            paused = !paused; controller.player.playWhenReady = !paused
+                                        }, panelFocus)
+                                        if (controller.isSeekable) {
+                                            OptionRow(stringResource(R.string.player_rewind), false, { controller.seekBackward() }, null)
+                                            OptionRow(stringResource(R.string.player_forward), false, { controller.seekForward() }, null)
+                                        }
+                                        if (pipSupported) OptionRow(stringResource(R.string.player_pop_out), false, {
+                                            (context.findActivity() as? app.opentv.MainActivity)?.enterPipNow()
+                                        }, null)
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
                 }
-
-                if (channelTitle.isNotEmpty()) {
-                    Text(
-                        channelTitle,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (controller.isSeekable) {
-                        BarChip(Icons.Filled.FastRewind, stringResource(R.string.player_rewind), false) {
-                            controller.seekBackward(); interaction++
-                        }
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    BarChip(
-                        icon = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                        label = if (paused) stringResource(R.string.common_play) else stringResource(R.string.player_pause),
-                        selected = false,
-                        focusRequester = barFocus,
-                    ) {
-                        paused = !paused
-                        controller.player.playWhenReady = !paused
-                        interaction++
-                    }
-                    if (controller.isSeekable) {
-                        Spacer(Modifier.width(10.dp))
-                        BarChip(Icons.Filled.FastForward, stringResource(R.string.player_forward), false) {
-                            controller.seekForward(); interaction++
-                        }
-                    }
-
-                    Spacer(Modifier.width(20.dp))
-                    BarChip(Icons.Filled.Subtitles, stringResource(R.string.player_subtitles), panel == Panel.SUBTITLES) {
-                        panel = if (panel == Panel.SUBTITLES) Panel.NONE else Panel.SUBTITLES; interaction++
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    BarChip(Icons.Filled.Audiotrack, stringResource(R.string.player_audio), panel == Panel.AUDIO) {
-                        panel = if (panel == Panel.AUDIO) Panel.NONE else Panel.AUDIO; interaction++
-                    }
-                    if (variants.size > 1) {
-                        Spacer(Modifier.width(10.dp))
-                        BarChip(Icons.Filled.HighQuality, stringResource(R.string.player_quality), panel == Panel.QUALITY) {
-                            panel = if (panel == Panel.QUALITY) Panel.NONE else Panel.QUALITY; interaction++
-                        }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    BarChip(Icons.Filled.AspectRatio, stringResource(R.string.player_aspect), panel == Panel.ASPECT) {
-                        panel = if (panel == Panel.ASPECT) Panel.NONE else Panel.ASPECT; interaction++
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    val recordingThis = activeRecordings.any { it.channelId == currentId }
-                    BarChip(
-                        icon = Icons.Filled.FiberManualRecord,
-                        label = if (recordingThis) stringResource(R.string.common_stop) else stringResource(R.string.player_record),
-                        selected = recordingThis,
-                        iconTint = Color(0xFFE53935),
-                    ) { toggleRecord() }
-                    if (pipSupported) {
-                        Spacer(Modifier.width(10.dp))
-                        BarChip(Icons.Filled.PictureInPictureAlt, stringResource(R.string.player_pop_out), false) {
-                            (context.findActivity() as? app.opentv.MainActivity)?.enterPipNow()
-                            interaction++
-                        }
-                    }
+            }
+            if (overlay.panel == PlayerPanel.PARENTAL) Dialog(onDismissRequest = { overlay.panel = PlayerPanel.NONE }) {
+                Box(Modifier.width(620.dp).height(460.dp).playerFrame()) {
+                    ParentalControlsScreen(onBack = { overlay.panel = PlayerPanel.NONE })
                 }
             }
         }
@@ -664,7 +714,7 @@ private fun ChannelListRow(
         playing -> MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
         else -> Color.Transparent
     }
-    val fg = if (focused) MaterialTheme.colorScheme.onPrimary else Color.White
+    val fg = Color.White
     Row(
         Modifier
             .fillMaxWidth()
@@ -694,12 +744,10 @@ private fun ChannelListRow(
     }
 }
 
-private enum class Panel { NONE, SUBTITLES, AUDIO, QUALITY, ASPECT }
-
 @OptIn(UnstableApi::class)
 @Composable
 private fun OptionPanel(
-    panel: Panel,
+    panel: PlayerPanel,
     controller: PlayerController,
     settings: app.opentv.core.AppSettings,
     tracks: Tracks,
@@ -717,12 +765,12 @@ private fun OptionPanel(
     val fillLabel = stringResource(R.string.player_aspect_fill)
     val stretchLabel = stringResource(R.string.player_aspect_stretch)
     val options: List<Option> = when (panel) {
-        Panel.SUBTITLES -> buildSubtitleOptions(controller, settings, tracks, offLabel, onDone)
-        Panel.AUDIO -> buildAudioOptions(controller, tracks, onDone)
-        Panel.QUALITY -> variants.map { v ->
+        PlayerPanel.SUBTITLES -> buildSubtitleOptions(controller, settings, tracks, offLabel, onDone)
+        PlayerPanel.AUDIO -> buildAudioOptions(controller, tracks, onDone)
+        PlayerPanel.QUALITY -> variants.map { v ->
             Option(v.qualityLabel.ifEmpty { standardLabel }, v.id == currentId) { onTune(v); onDone() }
         }
-        Panel.ASPECT -> listOf(
+        PlayerPanel.ASPECT -> listOf(
             Option(fitLabel, resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
                 onResize(AspectRatioFrameLayout.RESIZE_MODE_FIT); onDone()
             },
@@ -733,22 +781,22 @@ private fun OptionPanel(
                 onResize(AspectRatioFrameLayout.RESIZE_MODE_FILL); onDone()
             },
         )
-        Panel.NONE -> emptyList()
+        else -> emptyList()
     }
 
     val title = when (panel) {
-        Panel.SUBTITLES -> stringResource(R.string.player_subtitles)
-        Panel.AUDIO -> stringResource(R.string.player_audio)
-        Panel.QUALITY -> stringResource(R.string.player_quality)
-        Panel.ASPECT -> stringResource(R.string.player_aspect_ratio_title)
-        Panel.NONE -> ""
+        PlayerPanel.SUBTITLES -> stringResource(R.string.player_subtitles)
+        PlayerPanel.AUDIO -> stringResource(R.string.player_audio)
+        PlayerPanel.QUALITY -> stringResource(R.string.player_quality)
+        PlayerPanel.ASPECT -> stringResource(R.string.player_aspect_ratio_title)
+        else -> ""
     }
 
     Column(
         Modifier
             .widthIn(max = 460.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.Black.copy(alpha = 0.92f))
+            .playerFrame()
             .padding(16.dp),
     ) {
         Text(title, style = MaterialTheme.typography.titleMedium, color = Color.White.copy(alpha = 0.7f))
@@ -759,6 +807,7 @@ private fun OptionPanel(
         ) {
             if (options.isEmpty()) {
                 Text(stringResource(R.string.player_none_available), color = Color.White.copy(alpha = 0.6f), modifier = Modifier.padding(8.dp))
+                OptionRow(stringResource(R.string.common_done), false, onDone, firstFocus)
             }
             options.forEachIndexed { index, option ->
                 OptionRow(
@@ -841,8 +890,8 @@ private fun OptionRow(
     focusRequester: FocusRequester?,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val bg = if (focused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.08f)
-    val fg = if (focused) MaterialTheme.colorScheme.onPrimary else Color.White
+    val bg = if (focused) app.opentv.ui.theme.ThemeRuntime.adapt(Color(0xFF006CBA)) else Color.White.copy(alpha = 0.08f)
+    val fg = Color.White
     Row(
         modifier = Modifier
             .fillMaxWidth()

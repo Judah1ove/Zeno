@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -54,6 +56,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.compose.currentBackStackEntryAsState
+import app.opentv.core.findActivity
 import app.opentv.core.AppSettings
 import app.opentv.core.ServiceLocator
 import app.opentv.data.parser.displayTitle
@@ -84,6 +88,24 @@ import app.opentv.ui.vod.VodPlayerScreen
 import app.opentv.update.UpdateGate
 
 class MainActivity : ComponentActivity() {
+    private val livePlayback by lazy {
+        androidx.lifecycle.ViewModelProvider(this)[app.opentv.player.LivePlaybackSession::class.java]
+    }
+
+    override fun onStart() {
+        super.onStart()
+        livePlayback.onHostStarted()
+    }
+
+    override fun onStop() {
+        // Settings keeps the shared stream alive while visible, but not after the TV
+        // backgrounds the activity. Fullscreen/PiP retains its existing player lifecycle.
+        if(!isChangingConfigurations && !app.opentv.core.PipState.inPip.value)
+            livePlayback.onHostStopped()
+        app.opentv.core.StabilityDiagnostics.record("activity_stopped")
+        (application as? OpenTvApp)?.flushDiagnostics()
+        super.onStop()
+    }
 
     // Apply the chosen UI language before any view or resource is resolved. A language change in
     // settings calls recreate(), which re-runs this with the new tag.
@@ -93,6 +115,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Resolve the saved shared palette before the first Compose frame.
+        ServiceLocator.get(this).settings
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(app.opentv.ui.theme.ThemeRuntime.palette.background.toArgb()))
         enableEdgeToEdge()
         handlePlayIntent(intent)
         val isTelevision = isRunningOnTelevision(this)
@@ -108,7 +133,7 @@ class MainActivity : ComponentActivity() {
             }
             OpenTvTheme(darkTheme = darkTheme) {
                 Surface(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().imePadding(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
                     OpenTvApp(isTelevision = isTelevision)
@@ -223,7 +248,12 @@ object Routes {
 }
 
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun OpenTvApp(isTelevision: Boolean) {
+    val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+    LaunchedEffect(isTelevision) {
+        if (isTelevision) inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+    }
     val navController = rememberNavController()
     val sourcesViewModel: SourcesViewModel = viewModel()
     val vodViewModel: VodViewModel = viewModel()
@@ -238,9 +268,13 @@ private fun OpenTvApp(isTelevision: Boolean) {
     // asks for their provider again. NavHost locks in its start destination on first
     // composition, so wait for that first load before building it.
     if (!sourcesUi.loaded) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-        }
+        val startupContext=androidx.compose.ui.platform.LocalContext.current
+        app.opentv.ui.startup.ZenoStartupGate(
+            milestone=sourcesUi.startupMilestone,
+            error=sourcesUi.startupError,
+            onRetry=sourcesViewModel::retryStartup,
+            onExit={ startupContext.findActivity()?.finish() },
+        )
         return
     }
 
@@ -252,9 +286,15 @@ private fun OpenTvApp(isTelevision: Boolean) {
     // Runs once; backing out returns to the guide and doesn't re-trigger.
     val bootContext = androidx.compose.ui.platform.LocalContext.current
     val bootSettings = remember { ServiceLocator.get(bootContext).settings }
+    var bootHandled by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(start) {
-        if (start == Routes.HOME && bootSettings.resumeLastChannel.value && bootSettings.lastChannelId != 0L) {
-            navController.navigate(Routes.player(bootSettings.lastChannelId))
+        if(!bootHandled) {
+            bootHandled=true
+            val last=bootSettings.lastSuccessfulChannelId
+            if(start==Routes.HOME && bootSettings.resumeLastChannel.value && last!=0L &&
+                app.opentv.core.PlayRequests.channelId.value==null) {
+                navController.navigate(Routes.player(last)) {launchSingleTop=true}
+            }
         }
     }
 
@@ -300,8 +340,24 @@ private fun OpenTvApp(isTelevision: Boolean) {
         }
     }
 
+    val videoStage=remember { app.opentv.ui.player.LiveVideoStage() }
+    val liveSession:app.opentv.player.LivePlaybackSession=viewModel()
+    val entry by navController.currentBackStackEntryAsState()
+    val isPlayer=entry?.destination?.route==Routes.PLAYER
+    val isHome=entry?.destination?.route==Routes.HOME
+    val resizeMode by bootSettings.playerResizeMode.collectAsState()
+    fun settingsHome() {
+        navController.navigate(Routes.SETTINGS_HUB) { popUpTo(Routes.HOME) { inclusive=false }; launchSingleTop=true }
+    }
+    val settingsRoute=entry?.destination?.route in setOf(Routes.SETTINGS_HUB,Routes.EPG_SETTINGS,Routes.APP_SETTINGS,
+        Routes.PROVIDERS,Routes.ADDONS,Routes.CHANNELS,Routes.WEB_MANAGER,Routes.PROFILES,Routes.PARENTAL,
+        Routes.SYNC,Routes.REC_SETTINGS,Routes.ABOUT,Routes.EDIT_SOURCE)
+    androidx.compose.runtime.CompositionLocalProvider(app.opentv.ui.player.LocalLiveVideoStage provides videoStage,
+        androidx.compose.ui.platform.LocalDensity provides if(settingsRoute) app.opentv.ui.theme.unscaledUiDensity() else androidx.compose.ui.platform.LocalDensity.current) {
     Box(Modifier.fillMaxSize()) {
-        NavHost(navController = navController, startDestination = start) {
+        NavHost(navController = navController, startDestination = start,
+            enterTransition={androidx.compose.animation.EnterTransition.None},
+            exitTransition={androidx.compose.animation.ExitTransition.None}) {
             composable(Routes.ADD_SOURCE) {
                 AddSourceScreen(
                     viewModel = sourcesViewModel,
@@ -311,6 +367,7 @@ private fun OpenTvApp(isTelevision: Boolean) {
                         }
                     },
                 )
+                androidx.activity.compose.BackHandler(enabled=navController.previousBackStackEntry?.destination?.route in setOf(Routes.SETTINGS_HUB,Routes.PROVIDERS)) { settingsHome() }
             }
 
             composable(Routes.EDIT_SOURCE) { entry ->
@@ -320,9 +377,12 @@ private fun OpenTvApp(isTelevision: Boolean) {
                     editingSourceId = sourceId,
                     onFinished = { navController.popBackStack() },
                 )
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.HOME) {
+                val guideSize by bootSettings.uiSize.collectAsState()
+                app.opentv.ui.theme.ZenoUiDensity(guideSize) {
                 MainScreen(
                     isTelevision = isTelevision,
                     hasSources = sourcesUi.sources.isNotEmpty(),
@@ -343,6 +403,11 @@ private fun OpenTvApp(isTelevision: Boolean) {
                     onRefresh = sourcesViewModel::refreshAll,
                     onOpenSearch = { navController.navigate(Routes.SEARCH) },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS_HUB) },
+                    onOpenGuideSettings = {
+                        liveSession.keepPlayingInSettings=true
+                        liveSession.returnToGuide()
+                        navController.navigate(Routes.EPG_SETTINGS)
+                    },
                     onOpenProfiles = { navController.navigate(Routes.PROFILES) },
                     onPlayRecording = { rec ->
                         // A NAS recording plays straight off its smb:// locator and a USB one off
@@ -376,13 +441,15 @@ private fun OpenTvApp(isTelevision: Boolean) {
                     },
                     activeProfileName = activeProfileName,
                 )
+                }
             }
 
             composable(Routes.PROFILES) {
                 ProfilesScreen(
                     viewModel = profilesViewModel,
-                    onBack = { navController.popBackStack() },
+                    onBack = { settingsHome() },
                 )
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.SEARCH) {
@@ -404,39 +471,57 @@ private fun OpenTvApp(isTelevision: Boolean) {
             }
 
             composable(Routes.SETTINGS_HUB) {
+                val settingsActivity=androidx.compose.ui.platform.LocalContext.current.findActivity() as androidx.lifecycle.ViewModelStoreOwner
                 SettingsHubScreen(
-                    onOpenProviders = { navController.navigate(Routes.PROVIDERS) },
-                    onOpenAddons = { navController.navigate(Routes.ADDONS) },
-                    onOpenGuide = { navController.navigate(Routes.EPG_SETTINGS) },
-                    onOpenChannels = { navController.navigate(Routes.CHANNELS) },
-                    onOpenWebManager = { navController.navigate(Routes.WEB_MANAGER) },
-                    onOpenDisplay = { navController.navigate(Routes.APP_SETTINGS) },
-                    onOpenParental = { navController.navigate(Routes.PARENTAL) },
-                    onOpenSync = { navController.navigate(Routes.SYNC) },
-                    onOpenRecordings = { navController.navigate(Routes.REC_SETTINGS) },
-                    onOpenAbout = { navController.navigate(Routes.ABOUT) },
-                    onBack = { navController.popBackStack() },
+                    onBack = {
+                        val session=androidx.lifecycle.ViewModelProvider(settingsActivity)[app.opentv.player.LivePlaybackSession::class.java]
+                        session.returnToGuide()
+                        navController.popBackStack()
+                    },
+                    content = { section, done ->
+                        when (section) {
+                            app.opentv.ui.settings.SettingsSection.PROVIDERS -> ProvidersScreen(viewModel = sourcesViewModel,
+                                onAddSource = { navController.navigate(Routes.ADD_SOURCE) },
+                                onEditSource = { navController.navigate(Routes.editSource(it.id)) }, onBack = done)
+                            app.opentv.ui.settings.SettingsSection.ADDONS -> StremioAddonsScreen(onBack = done)
+                            app.opentv.ui.settings.SettingsSection.GUIDE -> EpgSettingsScreen(onBack = done, embedded = true)
+                            app.opentv.ui.settings.SettingsSection.CHANNELS -> ChannelManagerScreen(onBack = done, embedded = true)
+                            app.opentv.ui.settings.SettingsSection.WEB -> WebManagerScreen(onBack = done)
+                            app.opentv.ui.settings.SettingsSection.DISPLAY -> AppSettingsScreen(onBack = done)
+                            app.opentv.ui.settings.SettingsSection.RECORDING -> RecordingSettingsScreen(onBack = done, saveOnExit = true)
+                            app.opentv.ui.settings.SettingsSection.PARENTAL -> ParentalControlsScreen(onBack = done)
+                            app.opentv.ui.settings.SettingsSection.SYNC -> SyncScreen(onBack = done)
+                            app.opentv.ui.settings.SettingsSection.TMDB -> app.opentv.ui.settings.TmdbSettingsScreen(onBack = done)
+                            app.opentv.ui.settings.SettingsSection.ABOUT -> AboutScreen(onBack = done)
+                            app.opentv.ui.settings.SettingsSection.PROFILES -> ProfilesScreen(viewModel = profilesViewModel, onBack = done)
+                        }
+                    },
                 )
             }
 
             composable(Routes.SYNC) {
-                SyncScreen(onBack = { navController.popBackStack() })
+                SyncScreen(onBack = { settingsHome() })
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.REC_SETTINGS) {
-                RecordingSettingsScreen(onBack = { navController.popBackStack() })
+                RecordingSettingsScreen(onBack = { settingsHome() })
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.CHANNELS) {
-                ChannelManagerScreen(onBack = { navController.popBackStack() })
+                ChannelManagerScreen(onBack = { settingsHome() })
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.WEB_MANAGER) {
-                WebManagerScreen(onBack = { navController.popBackStack() })
+                WebManagerScreen(onBack = { settingsHome() })
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.PARENTAL) {
-                ParentalControlsScreen(onBack = { navController.popBackStack() })
+                ParentalControlsScreen(onBack = { settingsHome() })
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.PROVIDERS) {
@@ -444,32 +529,34 @@ private fun OpenTvApp(isTelevision: Boolean) {
                     viewModel = sourcesViewModel,
                     onAddSource = { navController.navigate(Routes.ADD_SOURCE) },
                     onEditSource = { src -> navController.navigate(Routes.editSource(src.id)) },
-                    onBack = { navController.popBackStack() },
+                    onBack = { settingsHome() },
                 )
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.ADDONS) {
-                StremioAddonsScreen(onBack = { navController.popBackStack() })
+                StremioAddonsScreen(onBack = { settingsHome() })
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.ABOUT) {
-                AboutScreen(onBack = { navController.popBackStack() })
+                AboutScreen(onBack = { settingsHome() })
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.EPG_SETTINGS) {
-                EpgSettingsScreen(onBack = { navController.popBackStack() })
+                EpgSettingsScreen(onBack = { settingsHome() })
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.APP_SETTINGS) {
-                AppSettingsScreen(onBack = { navController.popBackStack() })
+                AppSettingsScreen(onBack = { settingsHome() })
+                androidx.activity.compose.BackHandler { settingsHome() }
             }
 
             composable(Routes.PLAYER) { entry ->
-                val channelId = entry.arguments?.getString("channelId")?.toLongOrNull()
-                PlayerScreen(
-                    channelId = channelId,
-                    onBack = { navController.popBackStack() },
-                )
+                // Chrome is composed above the activity-owned video surface below.
+                // This route still owns the navigation entry and its saved arguments.
             }
 
             composable(Routes.SERIES_DETAIL) { entry ->
@@ -537,11 +624,24 @@ private fun OpenTvApp(isTelevision: Boolean) {
             }
         }
 
+        app.opentv.ui.player.LiveVideoSurface(
+            videoStage, liveSession.controller.player.takeUnless { liveSession.hostBackgrounded },
+            isPlayer, isHome, resizeMode,
+        )
+        if(isPlayer) PlayerScreen(
+            channelId=entry?.arguments?.getString("channelId")?.toLongOrNull(),
+            onBack={navController.popBackStack(Routes.HOME,false)},renderVideo=false,
+        )
+
+        if(sourcesUi.syncing && sourcesUi.channelLoading!=null && entry?.destination?.route != Routes.ADD_SOURCE && entry?.destination?.route != Routes.EDIT_SOURCE)
+            app.opentv.ui.startup.ZenoChannelLoadingScreen(sourcesUi.channelLoading)
+
         // Sits above the whole nav graph so a found update can prompt from any screen.
         UpdateGate()
 
         // "About to switch to a recording" banner — shows 30s before an auto-switch fires.
         RecordingSwitchBanner()
+    }
     }
 }
 

@@ -5,182 +5,167 @@
  */
 package app.opentv.data.remote
 
-import android.util.Log
 import app.opentv.core.AppSettings
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import app.opentv.data.artwork.*
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
-/**
- * The metadata TMDB can supply to fill gaps a provider left blank. Every field is nullable — TMDB
- * is only ever a *fallback*, so a caller takes what it has and only where its own data is missing.
- */
-data class TmdbMeta(
-    val tmdbId: String? = null,
-    val posterUrl: String? = null,
-    val backdropUrl: String? = null,
-    val overview: String? = null,
-    val cast: String? = null,
-    val director: String? = null,
-    val genre: String? = null,
-    val rating: Double? = null,
-    val year: Int? = null,
-)
+data class TmdbMeta(val tmdbId: String? = null, val posterUrl: String? = null, val backdropUrl: String? = null,
+    val overview: String? = null, val cast: String? = null, val director: String? = null, val genre: String? = null,
+    val rating: Double? = null, val year: Int? = null, val portrait: Boolean = true, val mediaKind: MediaKind = MediaKind.UNKNOWN,
+    val imdbId: String? = null)
 
-/**
- * A thin, read-only TMDB v3 client used to enrich VOD detail pages when the provider's own
- * metadata is thin — the "match Plex" back-fill for posters, backdrops, synopsis, cast, director
- * and genre.
- *
- * ## Per-user key, on device only
- * There is no bundled key. Each user pastes their own free TMDB API key in Settings; it lives in
- * [AppSettings] (SharedPreferences) exactly like a provider credential and never leaves the box.
- * With no key set [isConfigured] is false and every lookup short-circuits to null, so the whole
- * feature is simply inert until the user opts in — no traffic, nothing to leak.
- *
- * ## Blocking on purpose
- * The methods block on the calling thread. The one caller ([app.opentv.data.repo.CatalogRepository]
- * detail back-fill) is already inside `withContext(Dispatchers.IO)`, matching how the Xtream client
- * is used, so there is no value in another coroutine hop here.
- */
-class TmdbClient(
-    private val http: OkHttpClient,
-    private val settings: AppSettings,
-    private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
-) {
-
-    /** True once the user has saved a key. Callers gate on this so nothing runs without one. */
-    fun isConfigured(): Boolean = settings.tmdbApiKey.value.isNotBlank()
-
-    /** Metadata for a film: by [tmdbId] when the provider already gave one, else a title(+year) search. */
-    fun movieMeta(title: String, year: Int?, tmdbId: String?): TmdbMeta? =
-        lookup(isMovie = true, title = title, year = year, tmdbId = tmdbId)
-
-    /** Metadata for a show. Same strategy as [movieMeta]; TMDB has no director for TV, so that stays null. */
-    fun seriesMeta(title: String, year: Int?, tmdbId: String?): TmdbMeta? =
-        lookup(isMovie = false, title = title, year = year, tmdbId = tmdbId)
-
-    /**
-     * The IMDb id (`tt…`) for a title, for handing to Stremio add-ons. Uses the provider's TMDB id
-     * when it gave one, otherwise a title(+year) search, then reads `imdb_id` from the movie details
-     * (top-level) or the TV `external_ids` endpoint. Null with no key, no match, or no IMDb mapping.
-     */
-    fun imdbId(title: String, year: Int?, isMovie: Boolean, tmdbId: String?): String? {
-        val key = settings.tmdbApiKey.value.trim()
-        if (key.isEmpty()) return null
-        val id = tmdbId?.takeIf { it.isNotBlank() }
-            ?: searchId(isMovie, searchTitle(title), year, key)
-            ?: return null
-        val builder = TMDB_BASE.newBuilder()
-            .addPathSegment(if (isMovie) "movie" else "tv")
-            .addPathSegment(id)
-        if (!isMovie) builder.addPathSegment("external_ids")
-        builder.addQueryParameter("api_key", key)
-        val o = get(builder.build())?.jsonObject ?: return null
-        return o["imdb_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("tt") }
+/** One bounded read-only client. Errors never include a request URL, response body or credential. */
+class TmdbClient(http: OkHttpClient, private val settings: AppSettings,
+    private val base: HttpUrl = "https://api.themoviedb.org/3/".toHttpUrl(),
+    private val credential: () -> String = { settings.tmdbApiKey.value },
+    private val enabled: () -> Boolean = { settings.tmdbArtworkEnabled.value && settings.tmdbAutomaticMatching.value },
+    private val minimumIntervalMillis: Long = 300L, private val clock: () -> Long = System::currentTimeMillis) {
+    private val http = http.newBuilder().connectTimeout(10,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS)
+        .callTimeout(20,TimeUnit.SECONDS).build()
+    private var lastCredential = ""
+    private var nextRequestAt = 0L
+    private var blockedUntil = 0L
+    private var imageConfig: JSONObject? = null
+    @Volatile var lastFailure: String? = null
+        private set
+    private data class Recent(val at:Long,val meta:TmdbMeta?,val failure:String?)
+    private val recent = object : LinkedHashMap<String,Recent>(64,.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Recent>?) = size > 128
     }
+    fun hasCredential() = credential().isNotBlank()
+    fun isConfigured() = hasCredential() && enabled()
+    fun movieMeta(title: String, year: Int?, tmdbId: String?) = lookup(ArtworkQuery(title,year,MediaKind.MOVIE,tmdbId))
+    fun seriesMeta(title: String, year: Int?, tmdbId: String?) = lookup(ArtworkQuery(title,year,MediaKind.TV,tmdbId))
+    fun imdbId(title: String, year: Int?, isMovie: Boolean, tmdbId: String?) =
+        lookup(ArtworkQuery(title,year,if(isMovie) MediaKind.MOVIE else MediaKind.TV,tmdbId))?.imdbId
 
-    private fun lookup(isMovie: Boolean, title: String, year: Int?, tmdbId: String?): TmdbMeta? {
-        val key = settings.tmdbApiKey.value.trim()
-        if (key.isEmpty()) return null
-        val query = searchTitle(title)
-        if (query.isBlank() && tmdbId.isNullOrBlank()) return null
-        val id = tmdbId?.takeIf { it.isNotBlank() } ?: searchId(isMovie, query, year, key) ?: return null
-        return runCatching { details(isMovie, id, key) }
-            .onFailure { Log.w(TAG, "TMDB details failed for $id", it) }
-            .getOrNull()
-    }
+    @Synchronized fun testConnection(): String = try {
+        val response=get("authentication")
+        if (response.optBoolean("success",true)) "Connected to TMDB." else "TMDB did not accept this credential."
+    } catch (_: Exception) { lastFailure ?: "TMDB connection failed." }
 
-    /** Finds the best-matching TMDB id, retrying without the year filter if a year search comes back empty. */
-    private fun searchId(isMovie: Boolean, query: String, year: Int?, key: String): String? {
-        fun run(withYear: Boolean): String? {
-            val b = TMDB_BASE.newBuilder()
-                .addPathSegment("search")
-                .addPathSegment(if (isMovie) "movie" else "tv")
-                .addQueryParameter("api_key", key)
-                .addQueryParameter("query", query)
-                .addQueryParameter("include_adult", "false")
-            if (withYear && year != null) {
-                b.addQueryParameter(if (isMovie) "year" else "first_air_date_year", year.toString())
+    @Synchronized fun lookup(query: ArtworkQuery): TmdbMeta? {
+        if (!isConfigured() || !query.allowSearch || query.cleanTitle.isBlank()) return null
+        resetCredential()
+        recent[query.key]?.takeIf { clock()-it.at < if(it.failure!=null) 60_000L else 5*60_000L }?.let { lastFailure=it.failure; return it.meta }
+        lastFailure=null
+        val result=try {
+            val kinds=if(query.mediaKind==MediaKind.UNKNOWN) listOf(MediaKind.MOVIE,MediaKind.TV) else listOf(query.mediaKind)
+            val supplied=query.tmdbId?.takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
+            var direct: TmdbMeta?=null
+            if (supplied!=null && kinds.size==1) {
+                val objectData=try { get("${path(kinds.single())}/$supplied",mapOf("language" to "en-US","append_to_response" to "images,credits,external_ids","include_image_language" to "en,null")) } catch (e: Exception) { if(lastFailure=="This TMDB title is unavailable.") {lastFailure=null;null} else throw e }
+                if (objectData!=null && agrees(objectData,query,kinds.single())) direct=details(objectData,kinds.single())
             }
-            val results = get(b.build())?.jsonObject?.get("results")?.jsonArray ?: return null
-            return results.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
+            if (direct!=null) direct else {
+                val candidates=kinds.flatMap { kind ->
+                    val params=mutableMapOf("query" to query.cleanTitle,"language" to "en-US","include_adult" to "false")
+                    query.releaseYear?.let { params[if(kind==MediaKind.MOVIE) "year" else "first_air_date_year"]=it.toString() }
+                    get("search/${path(kind)}",params).optJSONArray("results").objects().filter { agrees(it,query,kind) }.map { kind to it }
+                }.distinctBy { (kind,data) -> kind to data.optLong("id") }
+                if(candidates.size!=1) null else {
+                    val (kind,candidate)=candidates.single()
+                    val data=get("${path(kind)}/${candidate.getLong("id")}",mapOf("language" to "en-US","append_to_response" to "images,credits,external_ids","include_image_language" to "en,null"))
+                    if(agrees(data,query,kind)) details(data,kind) else null
+                }
+            }
+        } catch (_: Exception) { if(lastFailure==null) lastFailure="TMDB metadata could not be read."; null }
+        if(result!=null) lastFailure=null
+        recent[query.key]=Recent(clock(),result,lastFailure)
+        return result
+    }
+
+    private fun agrees(data: JSONObject, query: ArtworkQuery, kind: MediaKind): Boolean {
+        val names=if(kind==MediaKind.MOVIE) listOf(data.text("title"),data.text("original_title")) else listOf(data.text("name"),data.text("original_name"))
+        if(names.none { it!=null && ArtworkQuery.normalized(it)==ArtworkQuery.normalized(query.cleanTitle) }) return false
+        val year=data.text(if(kind==MediaKind.MOVIE) "release_date" else "first_air_date")?.take(4)?.toIntOrNull()
+        if(query.releaseYear!=null && year!=query.releaseYear) return false
+        if(kind==MediaKind.TV && query.season!=null && data.has("number_of_seasons") && query.season>data.optInt("number_of_seasons")) return false
+        return data.optLong("id",0)>0 && !data.optBoolean("adult",false)
+    }
+
+    private fun details(data: JSONObject, kind: MediaKind): TmdbMeta {
+        val images=imageConfig ?: get("configuration").getJSONObject("images").also { imageConfig=it }
+        val imageBase=images.optString("secure_base_url","https://image.tmdb.org/t/p/")
+        require(imageBase.startsWith("https://"))
+        fun configuredSize(key: String, preferred: String): String {
+            val sizes=images.optJSONArray(key)?.let { array -> (0 until array.length()).map { array.optString(it) } }.orEmpty()
+            return if(preferred in sizes) preferred else sizes.filter { it.startsWith("w") }.maxByOrNull { it.drop(1).toIntOrNull() ?: 0 } ?: "original"
         }
-        return run(withYear = year != null) ?: if (year != null) run(withYear = false) else null
+        val original=data.text("original_language")
+        val posters=data.optJSONObject("images")?.optJSONArray("posters").objects()
+            .filter { it.optDouble("aspect_ratio",2.0) in .5.. .85 && it.optInt("width",0)>=300 && it.text("file_path")!=null }
+            .sortedWith(compareByDescending<JSONObject> { when(it.text("iso_639_1")) { "en"->3; original->2; null->1; else->0 } }
+                .thenByDescending { it.optInt("width") })
+        val poster=posters.firstOrNull()?.text("file_path") ?: data.text("poster_path")
+        val backdrop=data.text("backdrop_path")
+        fun imageUrl(file: String?, size: String): String? = file?.takeIf { it.startsWith('/') && !it.contains("..") && !it.contains(":") }?.let { imageBase.trimEnd('/')+"/"+size+it }
+        val cast=data.optJSONObject("credits")?.optJSONArray("cast").objects().take(12).mapNotNull { it.text("name") }.joinToString(", ").ifBlank { null }
+        val director=data.optJSONObject("credits")?.optJSONArray("crew").objects().firstOrNull { it.text("job")=="Director" }?.text("name")
+        return TmdbMeta(tmdbId=data.getLong("id").toString(),posterUrl=imageUrl(poster,configuredSize("poster_sizes","w500")),backdropUrl=imageUrl(backdrop,configuredSize("backdrop_sizes","w780")),
+            overview=data.text("overview"),cast=cast,director=director,genre=data.optJSONArray("genres").objects().mapNotNull { it.text("name") }.joinToString(", ").ifBlank { null },
+            rating=data.optDouble("vote_average",0.0).takeIf { it>0 },year=data.text(if(kind==MediaKind.MOVIE) "release_date" else "first_air_date")?.take(4)?.toIntOrNull(),
+            portrait=poster!=null,mediaKind=kind,imdbId=(data.text("imdb_id") ?: data.optJSONObject("external_ids")?.text("imdb_id"))?.takeIf { it.matches(Regex("tt[0-9]+")) })
     }
 
-    private fun details(isMovie: Boolean, id: String, key: String): TmdbMeta? {
-        val url = TMDB_BASE.newBuilder()
-            .addPathSegment(if (isMovie) "movie" else "tv")
-            .addPathSegment(id)
-            .addQueryParameter("api_key", key)
-            .addQueryParameter("append_to_response", "credits")
-            .build()
-        val o = get(url)?.jsonObject ?: return null
+    @Synchronized fun clearCache() { recent.clear(); imageConfig=null; lastFailure=null; blockedUntil=0 }
 
-        val poster = o["poster_path"]?.jsonPrimitive?.contentOrNull
-        val backdrop = o["backdrop_path"]?.jsonPrimitive?.contentOrNull
-        val overview = o["overview"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        val genre = o["genres"]?.jsonArray
-            ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.contentOrNull }
-            ?.joinToString(", ")?.takeIf { it.isNotBlank() }
-
-        val credits = o["credits"]?.jsonObject
-        val cast = credits?.get("cast")?.jsonArray
-            ?.take(TOP_CAST)
-            ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.contentOrNull }
-            ?.joinToString(", ")?.takeIf { it.isNotBlank() }
-        val director = if (!isMovie) null else credits?.get("crew")?.jsonArray
-            ?.firstOrNull { it.jsonObject["job"]?.jsonPrimitive?.contentOrNull == "Director" }
-            ?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
-
-        val rating = o["vote_average"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
-        val dateStr = (o["release_date"] ?: o["first_air_date"])?.jsonPrimitive?.contentOrNull
-        val year = dateStr?.take(4)?.toIntOrNull()
-
-        return TmdbMeta(
-            tmdbId = id,
-            posterUrl = poster?.let { IMG_POSTER + it },
-            backdropUrl = backdrop?.let { IMG_BACKDROP + it },
-            overview = overview,
-            cast = cast,
-            director = director,
-            genre = genre,
-            rating = rating,
-            year = year,
-        )
+    private fun resetCredential() {
+        val current=credential().trim()
+        if(current!=lastCredential) { lastCredential=current; blockedUntil=0; recent.clear(); imageConfig=null }
     }
-
-    private fun get(url: HttpUrl): JsonElement? {
-        val request = Request.Builder().url(url).header("User-Agent", "OpenTV").build()
-        return runCatching {
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val body = response.body?.string() ?: return null
-                json.parseToJsonElement(body)
+    private fun get(endpoint: String, params: Map<String,String> = emptyMap()): JSONObject {
+        resetCredential()
+        if(lastCredential.isEmpty()) { lastFailure="Enter a TMDB API key or read access token first."; error("Missing credential") }
+        if(clock()<blockedUntil) { lastFailure=lastFailure ?: "TMDB is temporarily unavailable. Try again later."; error("Backoff") }
+        val wait=nextRequestAt-clock()
+        if(wait>0) Thread.sleep(wait.coerceAtMost(1000))
+        nextRequestAt=clock()+minimumIntervalMillis
+        val b=base.newBuilder()
+        endpoint.split('/').forEach { b.addPathSegment(it) }
+        params.forEach { (key,value)->b.addQueryParameter(key,value) }
+        val token=lastCredential.removePrefix("Bearer ").trim()
+        val request=if(token.matches(Regex("[a-fA-F0-9]{32}"))) Request.Builder().url(b.addQueryParameter("api_key",token).build())
+            else Request.Builder().url(b.build()).header("Authorization","Bearer $token")
+        try {
+            http.newCall(request.header("Accept","application/json").build()).execute().use { response ->
+                if(!response.isSuccessful) {
+                    lastFailure=when(response.code) {
+                        401,403->"TMDB did not accept this credential. Check the API key or read access token."
+                        429->"TMDB requested a pause. Artwork matching will retry later."
+                        404->"This TMDB title is unavailable."
+                        else->"TMDB is unavailable (HTTP ${response.code}). Existing artwork is preserved."
+                    }
+                    if(response.code in listOf(401,403,429) || response.code>=500) blockedUntil=clock()+
+                        (response.header("Retry-After")?.toLongOrNull()?.coerceIn(1,86400)?.times(1000) ?: if(response.code==429) 60_000L else 300_000L)
+                    error("TMDB request failed")
+                }
+                val body=response.body ?: error("Empty TMDB response")
+                if(body.contentLength()>4_000_000) error("Large TMDB response")
+                val bytes=body.byteStream().use { input ->
+                    val output=java.io.ByteArrayOutputStream(); val buffer=ByteArray(8192)
+                    while(output.size()<=4_000_000) {
+                        val read=input.read(buffer,0,minOf(buffer.size,4_000_001-output.size()))
+                        if(read<0) break
+                        output.write(buffer,0,read)
+                    }; output.toByteArray()
+                }
+                if(bytes.size>4_000_000) error("Large TMDB response")
+                return JSONObject(bytes.toString(Charsets.UTF_8))
             }
-        }.onFailure { Log.w(TAG, "TMDB request failed", it) }.getOrNull()
+        } catch (error: java.io.IOException) {
+            lastFailure="TMDB connection failed. Existing artwork is preserved."
+            blockedUntil=clock()+30_000
+            throw IllegalStateException("TMDB connection failed")
+        }
     }
-
-    /** Strips a trailing "(2023)"/year and collapses whitespace so the title searches cleanly. */
-    private fun searchTitle(raw: String): String =
-        raw.replace(Regex("""\(?(19|20)\d{2}\)?\s*$"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-
-    private companion object {
-        const val TAG = "TmdbClient"
-        val TMDB_BASE: HttpUrl = "https://api.themoviedb.org/3".toHttpUrl()
-        const val IMG_POSTER = "https://image.tmdb.org/t/p/w500"
-        const val IMG_BACKDROP = "https://image.tmdb.org/t/p/w1280"
-        const val TOP_CAST = 12
-    }
+    private fun path(kind: MediaKind)=if(kind==MediaKind.MOVIE) "movie" else "tv"
+    private fun JSONArray?.objects(): List<JSONObject> = if(this==null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+    private fun JSONObject.text(key: String): String? = if(isNull(key)) null else optString(key).takeIf { it.isNotBlank() && it!="null" }
 }

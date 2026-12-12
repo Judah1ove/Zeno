@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.channels
 
+import app.opentv.ui.theme.tvFocus
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -60,13 +62,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Channel search with an on-screen keyboard.
- *
- * Android TV's default text field punts to "type on your phone", which is useless if your phone
- * isn't to hand. This screen draws its own d-pad keyboard so search works with the remote alone,
- * and shows matching channels live as you type.
- */
+/** Channel and VOD search using the installed Android IME or a hardware keyboard. */
 @Composable
 fun SearchScreen(
     onPlayChannel: (Channel) -> Unit,
@@ -103,21 +99,19 @@ fun SearchScreen(
                 else MaterialTheme.colorScheme.primary,
             )
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
+            OutlinedButton(onClick = onBack, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_done)) }
         }
 
         Spacer(Modifier.height(20.dp))
 
+        app.opentv.ui.components.TvOutlinedTextField(
+            query, { query = it.take(80) }, singleLine = true,
+            label = { Text(stringResource(R.string.nav_search)) },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+            modifier = Modifier.fillMaxWidth().testTag("search-query"),
+        )
+        Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxSize()) {
-            OnScreenKeyboard(
-                onKey = { if (query.length < 40) query += it },
-                onSpace = { if (query.length < 40) query += " " },
-                onBackspace = { query = query.dropLast(1) },
-                onClear = { query = "" },
-            )
-
-            Spacer(Modifier.width(28.dp))
-
             Column(Modifier.weight(1f).fillMaxSize()) {
                 when {
                     query.isBlank() -> Hint(stringResource(R.string.search_start_hint))

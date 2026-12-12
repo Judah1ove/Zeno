@@ -54,14 +54,7 @@ class SyncWorker(
 
         // Guides sync as one pass across every enabled feed — provider guides, built-in
         // free sources and user URLs merge into a single guide, then the matcher runs.
-        val summary = graph.epgRepository.syncAll(now)
-        if (summary.feedsFailed > 0) anyFailed = true
-        Log.i(
-            TAG,
-            "Guide: ${summary.programmesWritten} programmes from ${summary.feedsSucceeded} " +
-                "feed(s), ${summary.channelsMatched}/${summary.channelsTotal} channels matched",
-        )
-
+        // Guide work is scheduled independently every 24 hours; this worker retains catalogue refresh.
         // Book any newly-revealed series-link airings from this fresh guide.
         runCatching { graph.recordingEngine.rescanSeriesRules() }
 

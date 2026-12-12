@@ -52,7 +52,7 @@ class UpdateChecker(
             val request = Request.Builder()
                 .url("https://api.github.com/repos/$repoSlug/releases/latest")
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "OpenTV")
+                .header("User-Agent", "Zeno")
                 .build()
 
             http.newCall(request).execute().use { response ->
@@ -64,6 +64,7 @@ class UpdateChecker(
                 if (release.draft || release.prerelease) return@withContext null
 
                 val asset = release.apkAsset() ?: return@withContext null
+                if (!isZenoArtifact(asset.name, asset.browserDownloadUrl)) return@withContext null
                 if (!isNewer(release.tagName, currentVersionName)) return@withContext null
 
                 Update(
@@ -80,7 +81,10 @@ class UpdateChecker(
 
     companion object {
         /** The single place the project's GitHub location is written down. */
-        const val REPO_SLUG = "opentvproject/opentv"
+        const val REPO_SLUG = "Judah1ove/Zeno"
+        fun isZenoArtifact(name: String, url: String): Boolean =
+            name.startsWith("zeno", ignoreCase = true) && name.endsWith(".apk", ignoreCase = true) &&
+                url.startsWith("https://github.com/$REPO_SLUG/releases/download/", ignoreCase = true)
 
         /**
          * The GitHub release body is written for developers and has GitHub's auto-generated

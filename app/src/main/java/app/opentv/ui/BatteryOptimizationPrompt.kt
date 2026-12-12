@@ -5,6 +5,7 @@
  */
 package app.opentv.ui
 
+import app.opentv.ui.theme.tvFocus
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -86,11 +87,11 @@ fun RecordingBackgroundDialog(onAllow: () -> Unit, onDismiss: () -> Unit) {
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = onDismiss, modifier = Modifier.tvFocus()) {
                     Text(stringResource(R.string.rec_background_prompt_not_now))
                 }
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = onAllow, modifier = Modifier.focusRequester(allowFocus)) {
+                Button(onClick = onAllow, modifier = (Modifier.focusRequester(allowFocus)).tvFocus()) {
                     Text(stringResource(R.string.rec_background_prompt_allow))
                 }
             }

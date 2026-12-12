@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.onboarding
 
+import app.opentv.ui.theme.tvFocus
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,7 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import app.opentv.ui.components.TvOutlinedTextField as OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -67,6 +68,7 @@ fun AddSourceScreen(
     onFinished: () -> Unit,
     editingSourceId: Long? = null,
 ) {
+    val ui by viewModel.ui.collectAsState()
     val context = LocalContext.current
     // The QR "set it up from your phone" flow only makes sense on a TV — it serves a setup page
     // FROM this device for a phone to fill in. On a phone that same screen shows a QR meant to be
@@ -79,6 +81,7 @@ fun AddSourceScreen(
     var usePhone by remember { mutableStateOf(isTelevision && editingSourceId == null) }
 
     if (usePhone) {
+        if(ui.syncing) { app.opentv.ui.startup.ZenoChannelLoadingScreen(ui.channelLoading); return }
         PhonePairingScreen(
             // Even on a failed sync, leave the pairing screen: the source is already saved, so the
             // home screen shows either the guide (success) or a recoverable error (failure) rather
@@ -88,8 +91,6 @@ fun AddSourceScreen(
         )
         return
     }
-
-    val ui by viewModel.ui.collectAsState()
 
     // When editing, find the source being edited and pre-fill every field from it. Keyed on its id
     // so the fields seed once the list has loaded; a fresh add leaves everything blank.
@@ -106,6 +107,9 @@ fun AddSourceScreen(
     var epgUrl by remember(existing?.id) { mutableStateOf(existing?.epgUrl ?: "") }
     var showAdvanced by remember { mutableStateOf(false) }
     var userAgent by remember(existing?.id) { mutableStateOf(existing?.userAgent ?: Source.DEFAULT_USER_AGENT) }
+
+    // Keep the form state alive while importing, so an error returns to the entered details.
+    if(ui.syncing) { app.opentv.ui.startup.ZenoChannelLoadingScreen(ui.channelLoading); return }
 
     // Editing copies onto the existing row, so id, enabled state, live format and last-sync stamp
     // are preserved; a fresh add starts from a blank Source (id 0, so save() inserts).
@@ -158,17 +162,17 @@ fun AddSourceScreen(
                     selected = kind == SourceKind.XTREAM,
                     onClick = { kind = SourceKind.XTREAM },
                     label = { Text(stringResource(R.string.onboarding_xtream_login)) },
-                )
+                 modifier = Modifier.tvFocus())
                 FilterChip(
                     selected = kind == SourceKind.M3U,
                     onClick = { kind = SourceKind.M3U },
                     label = { Text(stringResource(R.string.onboarding_m3u_url)) },
-                )
+                 modifier = Modifier.tvFocus())
                 FilterChip(
                     selected = kind == SourceKind.STALKER,
                     onClick = { kind = SourceKind.STALKER },
                     label = { Text(stringResource(R.string.onboarding_stalker_portal)) },
-                )
+                 modifier = Modifier.tvFocus())
             }
 
             Spacer(Modifier.height(20.dp))
@@ -246,7 +250,7 @@ fun AddSourceScreen(
             }
 
             Spacer(Modifier.height(12.dp))
-            OutlinedButton(onClick = { showAdvanced = !showAdvanced }) {
+            OutlinedButton(onClick = { showAdvanced = !showAdvanced }, modifier = Modifier.tvFocus()) {
                 Text(if (showAdvanced) stringResource(R.string.onboarding_hide_advanced) else stringResource(R.string.onboarding_advanced))
             }
 
@@ -303,7 +307,7 @@ fun AddSourceScreen(
                 OutlinedButton(
                     onClick = { viewModel.test(draft()) },
                     enabled = canSubmit && !ui.testing && !ui.syncing,
-                ) {
+                 modifier = Modifier.tvFocus()) {
                     if (ui.testing) {
                         CircularProgressIndicator(Modifier.height(18.dp), strokeWidth = 2.dp)
                     } else {
@@ -313,7 +317,7 @@ fun AddSourceScreen(
                 Button(
                     onClick = { viewModel.saveAndSync(draft()) { ok -> if (ok) onFinished() } },
                     enabled = canSubmit && !ui.testing && !ui.syncing,
-                ) {
+                 modifier = Modifier.tvFocus()) {
                     Text(if (ui.syncing) stringResource(R.string.onboarding_working) else stringResource(R.string.onboarding_save_load))
                 }
             }
@@ -322,7 +326,7 @@ fun AddSourceScreen(
             // isTelevision note above. On a phone it would just show a QR to nowhere.
             if (isTelevision) {
                 Spacer(Modifier.height(20.dp))
-                OutlinedButton(onClick = { usePhone = true }) {
+                OutlinedButton(onClick = { usePhone = true }, modifier = Modifier.tvFocus()) {
                     Text(stringResource(R.string.onboarding_use_phone))
                 }
             }
@@ -352,7 +356,7 @@ private fun PasteButton(onPaste: (String) -> Unit) {
             if (pasted != null) onPaste(pasted)
             else Toast.makeText(context, context.getString(R.string.kbd_clipboard_empty), Toast.LENGTH_SHORT).show()
         },
-    ) {
+     modifier = Modifier.tvFocus()) {
         Icon(Icons.Filled.ContentPaste, contentDescription = stringResource(R.string.kbd_paste))
     }
 }

@@ -5,7 +5,12 @@
  */
 package app.opentv.ui.settings
 
+import androidx.compose.material.icons.automirrored.filled.Backspace
+
+import app.opentv.ui.theme.tvFocus
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +44,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.opentv.ui.theme.SettingsMetrics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.opentv.R
 import app.opentv.sync.SyncServer
@@ -58,12 +64,12 @@ fun SyncScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.settings_sync_title), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -73,13 +79,13 @@ fun SyncScreen(
             modifier = Modifier.widthIn(max = 720.dp),
         )
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ModeChip(stringResource(R.string.sync_share_from_here), mode == Mode.SHARE) { mode = Mode.SHARE }
             ModeChip(stringResource(R.string.sync_receive), mode == Mode.RECEIVE) { mode = Mode.RECEIVE }
             ModeChip(stringResource(R.string.sync_nas), mode == Mode.NAS) { mode = Mode.NAS }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         when (mode) {
             Mode.SHARE -> SharePane(viewModel)
@@ -111,18 +117,18 @@ private fun SharePane(viewModel: SyncViewModel) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedButton(onClick = { viewModel.stopSharing() }) { Text(stringResource(R.string.sync_stop_sharing)) }
+                    Spacer(Modifier.height(SettingsMetrics.gap))
+                    OutlinedButton(onClick = { viewModel.stopSharing() }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.sync_stop_sharing)) }
                 }
                 is SyncServer.State.Failed -> {
                     Text(s.reason, color = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.height(12.dp))
-                    Button(onClick = { viewModel.startSharing() }) { Text(stringResource(R.string.common_try_again)) }
+                    Button(onClick = { viewModel.startSharing() }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_try_again)) }
                 }
                 else -> {
                     Text(stringResource(R.string.sync_will_share))
-                    Spacer(Modifier.height(16.dp))
-                    Button(onClick = { viewModel.startSharing() }) { Text(stringResource(R.string.sync_start_sharing)) }
+                    Spacer(Modifier.height(SettingsMetrics.gap))
+                    Button(onClick = { viewModel.startSharing() }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.sync_start_sharing)) }
                 }
             }
         }
@@ -145,12 +151,12 @@ private fun ReceivePane(viewModel: SyncViewModel) {
                     color = if (entry.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.primary,
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(SettingsMetrics.gap))
                 NumPad(
                     onKey = { if (entry.length < 40) entry += it },
                     onBackspace = { entry = entry.dropLast(1) },
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(SettingsMetrics.gap))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(
                         enabled = entry.contains('#') && state !is SyncViewModel.ReceiveState.Connecting,
@@ -159,7 +165,7 @@ private fun ReceivePane(viewModel: SyncViewModel) {
                             val code = entry.substringAfter('#')
                             viewModel.receive(address, code)
                         },
-                    ) { Text(stringResource(R.string.sync_connect)) }
+                     modifier = Modifier.tvFocus()) { Text(stringResource(R.string.sync_connect)) }
 
                     when (val s = state) {
                         is SyncViewModel.ReceiveState.Connecting -> Text(stringResource(R.string.sync_connecting))
@@ -200,7 +206,7 @@ private fun NasPane(viewModel: SyncViewModel) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(SettingsMetrics.gap))
 
             if (!configured) {
                 Text(
@@ -215,7 +221,7 @@ private fun NasPane(viewModel: SyncViewModel) {
                     Button(
                         enabled = nasState !is SyncViewModel.NasState.Syncing,
                         onClick = { viewModel.syncNas() },
-                    ) { Text(stringResource(R.string.sync_nas_sync_now)) }
+                     modifier = Modifier.tvFocus()) { Text(stringResource(R.string.sync_nas_sync_now)) }
 
                     when (val s = nasState) {
                         is SyncViewModel.NasState.Syncing ->
@@ -229,14 +235,14 @@ private fun NasPane(viewModel: SyncViewModel) {
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.height(SettingsMetrics.gap))
+            Row(Modifier.tvFocus().clickable { viewModel.setNasAutoSync(!autoSync) }, verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     stringResource(R.string.sync_nas_auto),
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                 )
-                Switch(checked = autoSync, onCheckedChange = { viewModel.setNasAutoSync(it) })
+                Switch(checked = autoSync, onCheckedChange = null, modifier = Modifier.tvFocus())
             }
         }
     }
@@ -266,7 +272,7 @@ private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
-            .clickable(onClick = onClick)
+            .tvFocus().clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
     )
 }
@@ -302,9 +308,12 @@ private fun NumKey(label: String, onClick: () -> Unit) {
                 if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
                 else Modifier,
             )
-            .clickable(onClick = onClick),
+            .tvFocus().clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = fg)
+        if (label == "⌫") androidx.compose.material3.Icon(
+            androidx.compose.material.icons.Icons.AutoMirrored.Filled.Backspace,
+            contentDescription = stringResource(R.string.kbd_del), tint = fg,
+        ) else Text(label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = fg)
     }
 }

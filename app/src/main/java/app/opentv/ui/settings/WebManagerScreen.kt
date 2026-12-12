@@ -5,7 +5,14 @@
  */
 package app.opentv.ui.settings
 
+import app.opentv.ui.theme.tvFocus
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import app.opentv.ui.theme.SettingsMetrics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,7 +73,7 @@ fun WebManagerScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().padding(SettingsMetrics.inset), contentAlignment = Alignment.Center) {
         when (val current = state) {
             is ManagerServer.State.Listening -> Listening(current.session, onBack)
 
@@ -85,8 +92,7 @@ fun WebManagerScreen(
                 )
                 Spacer(Modifier.height(24.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { viewModel.start() }) { Text(stringResource(R.string.common_try_again)) }
-                    OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
+                    Button(onClick = { viewModel.start() }, modifier = Modifier.tvFocus()) { Text(stringResource(R.string.common_try_again)) }
                 }
             }
 
@@ -96,55 +102,32 @@ fun WebManagerScreen(
 }
 
 @Composable
-private fun Listening(session: ManagerServer.Session, onBack: () -> Unit) {
-    // Generated once per session — encoding is not free and the content does not change.
+internal fun Listening(session: ManagerServer.Session, onBack: () -> Unit) {
     val qr = remember(session.url) { QrCodes.render(session.url, QR_SIZE_PX) }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(48.dp),
-    ) {
-        if (qr != null) {
-            Image(
-                bitmap = qr.asImageBitmap(),
-                contentDescription = stringResource(R.string.webmanager_qr_desc),
-                modifier = Modifier
-                    .size(300.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White)
-                    .padding(12.dp),
-            )
-        }
-
-        Column(Modifier.widthIn(max = 520.dp)) {
-            Text(stringResource(R.string.webmanager_title), style = MaterialTheme.typography.displaySmall)
-            Spacer(Modifier.height(12.dp))
-            Text(
-                stringResource(R.string.webmanager_desc),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Spacer(Modifier.height(28.dp))
-            Text(
-                stringResource(R.string.webmanager_open_browser),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(4.dp))
-            // The FULL url, token and all — this is the address that actually works when typed. The
-            // bare host:port would 404, because every route on the server requires the token.
-            Text(session.url, style = MaterialTheme.typography.titleLarge)
-
-            Spacer(Modifier.height(20.dp))
-            Text(
-                stringResource(R.string.webmanager_local_only),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Spacer(Modifier.height(32.dp))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
+    BoxWithConstraints(Modifier.fillMaxSize().testTag("web-manager-content")) {
+        val qrSize = (maxWidth * .3f).coerceIn(120.dp, 168.dp)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Text(stringResource(R.string.webmanager_title), style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(SettingsMetrics.gap))
+            Text(stringResource(R.string.webmanager_desc), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(SettingsMetrics.gap))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                if (qr != null) Image(qr.asImageBitmap(), stringResource(R.string.webmanager_qr_desc),
+                    Modifier.size(qrSize).testTag("web-manager-qr").clip(RoundedCornerShape(6.dp))
+                        .background(Color.White).padding(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.webmanager_open_browser), style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(SettingsMetrics.smallGap))
+                    Text(session.url, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(SettingsMetrics.gap))
+                    Text(stringResource(R.string.webmanager_local_only), style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(SettingsMetrics.gap))
         }
     }
 }

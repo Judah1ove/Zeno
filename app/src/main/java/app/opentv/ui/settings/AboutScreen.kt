@@ -5,6 +5,7 @@
  */
 package app.opentv.ui.settings
 
+import app.opentv.ui.theme.tvFocus
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.opentv.ui.theme.SettingsMetrics
 import app.opentv.BuildConfig
 import app.opentv.R
 import app.opentv.core.ServiceLocator
@@ -65,18 +67,17 @@ fun AboutScreen(onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.about_title), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.common_done)) }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         Section(stringResource(R.string.about_version)) {
-            Text("OpenTV ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+            Text("Zeno ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(
@@ -102,7 +103,7 @@ fun AboutScreen(onBack: () -> Unit) {
                             checking = false
                         }
                     },
-                ) { Text(if (checking) stringResource(R.string.about_checking) else stringResource(R.string.about_check_updates)) }
+                 modifier = Modifier.tvFocus()) { Text(if (checking) stringResource(R.string.about_checking) else stringResource(R.string.about_check_updates)) }
                 updateLine?.let {
                     Spacer(Modifier.width(16.dp))
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
@@ -110,7 +111,7 @@ fun AboutScreen(onBack: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         Section(stringResource(R.string.about_what_is_title)) {
             Text(
@@ -120,7 +121,7 @@ fun AboutScreen(onBack: () -> Unit) {
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         Section(stringResource(R.string.about_built_open_title)) {
             Text(
@@ -130,11 +131,19 @@ fun AboutScreen(onBack: () -> Unit) {
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
-        Section(stringResource(R.string.about_support_title)) {
+        Section("Artwork Sources") {
+            Image(androidx.compose.ui.res.painterResource(R.drawable.tmdb_attribution),"TMDB",
+                modifier=Modifier.width(137.dp).height(18.dp))
+            Spacer(Modifier.height(10.dp))
+            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.",style=MaterialTheme.typography.bodyMedium)
+            LinkLine("TMDB API Terms", "www.themoviedb.org/api-terms-of-use")
+        }
+        Spacer(Modifier.height(SettingsMetrics.gap))
+        Section("Upstream Acknowledgments") {
             Text(
-                stringResource(R.string.about_support_body),
+                stringResource(R.string.zeno_upstream_attribution),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -163,7 +172,7 @@ fun AboutScreen(onBack: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(SettingsMetrics.gap))
 
         Section(stringResource(R.string.about_licence_links_title)) {
             LinkLine(
@@ -171,9 +180,10 @@ fun AboutScreen(onBack: () -> Unit) {
                 "GNU General Public License v3.0",
                 url = "https://www.gnu.org/licenses/gpl-3.0.html",
             )
-            LinkLine(stringResource(R.string.about_source_code), "github.com/opentvproject/opentv")
-            LinkLine(stringResource(R.string.about_report_bug), "github.com/opentvproject/opentv/issues")
-            LinkLine(stringResource(R.string.about_install_page), "opentvproject.github.io/opentv")
+            LinkLine(stringResource(R.string.about_source_code), "github.com/Judah1ove/Zeno")
+            LinkLine(stringResource(R.string.about_report_bug), "github.com/Judah1ove/Zeno/issues")
+            LinkLine(stringResource(R.string.about_install_page), "github.com/Judah1ove/Zeno/releases")
+            LinkLine("OpenTV upstream source (GPL attribution)", "github.com/opentvproject/opentv")
         }
     }
 }
@@ -202,7 +212,7 @@ private fun LinkLine(label: String, value: String, url: String = "https://$value
                 if (focused) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
                 else Modifier,
             )
-            .clickable {
+            .tvFocus().clickable {
                 runCatching {
                     context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

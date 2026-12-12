@@ -17,6 +17,13 @@ import kotlinx.coroutines.flow.asStateFlow
  * any background job announces itself, the shell shows whatever's current, and it clears when done.
  */
 object StatusBus {
+    private val _channelLoaderVisible = MutableStateFlow(false)
+    val channelLoaderVisible = _channelLoaderVisible.asStateFlow()
+    fun showChannelLoader(visible: Boolean) { _channelLoaderVisible.value=visible }
+    private val _channelLoad = MutableStateFlow<ChannelLoadProgress?>(null)
+    val channelLoad = _channelLoad.asStateFlow()
+    fun channelLoading(progress: ChannelLoadProgress?) { _channelLoad.value=progress }
+
     private val _message = MutableStateFlow<String?>(null)
 
     /** The current background activity, or null when nothing noteworthy is happening. */

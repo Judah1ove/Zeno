@@ -292,11 +292,11 @@ private fun SeriesRuleRow(rule: SeriesRule, upcomingCount: Int, nextAtMillis: Lo
     ) {
         Box(
             Modifier.size(44.dp).clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFFE53935).copy(alpha = 0.15f)),
+                .background(app.opentv.ui.theme.ThemeRuntime.adapt(Color(0xFFE53935)).copy(alpha = 0.15f)),
             contentAlignment = Alignment.Center,
         ) {
             // A repeat glyph, tinted record-red — reads as "records every time it's on".
-            Icon(Icons.Filled.Repeat, contentDescription = null, tint = Color(0xFFE53935))
+            Icon(Icons.Filled.Repeat, contentDescription = null, tint = app.opentv.ui.theme.ThemeRuntime.adapt(Color(0xFFE53935)))
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -459,7 +459,7 @@ private fun statusLine(rec: Recording): String {
 
 @Composable
 private fun statusColor(status: RecordingStatus): Color = when (status) {
-    RecordingStatus.RECORDING -> Color(0xFFE53935)
+    RecordingStatus.RECORDING -> app.opentv.ui.theme.ThemeRuntime.adapt(Color(0xFFE53935))
     RecordingStatus.FAILED -> MaterialTheme.colorScheme.error
     RecordingStatus.SCHEDULED -> MaterialTheme.colorScheme.primary
     RecordingStatus.COMPLETED -> MaterialTheme.colorScheme.onSurfaceVariant
