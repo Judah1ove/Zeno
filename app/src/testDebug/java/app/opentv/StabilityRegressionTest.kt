@@ -173,7 +173,7 @@ class StabilityRegressionTest {
         compose.onNodeWithTag("channel-buffering-crescent").assertDoesNotExist()
     }
 
-    @Test fun bufferingAssetIsMonochromeCenteredAndGentlyAnimated() {
+    @Test fun bufferingOrbitIsCenteredAndTheSatelliteMovesWhileTheXStaysPut() {
         // Start with a manual clock: the test policy cancels infinite animations under auto-advance.
         compose.mainClock.autoAdvance=false
         compose.setContent {Box(Modifier.fillMaxSize().background(Color.Black)) {ChannelBufferingIndicator()}}
@@ -190,10 +190,11 @@ class StabilityRegressionTest {
         val low=pixels()
         compose.mainClock.advanceTimeBy(1100);compose.waitForIdle()
         val high=pixels()
-        assertTrue("Opacity must pulse without rotating/replacing the logo",low.indices.any {low[it]!=high[it]})
-        assertTrue(high.all {android.graphics.Color.red(it)==android.graphics.Color.green(it) && android.graphics.Color.red(it)==android.graphics.Color.blue(it)})
-        assertTrue(high.maxOf {android.graphics.Color.red(it)} in 30..100)
-        capture("buffering-crescent")
+        assertTrue("The satellite must move between frames",low.indices.any {low[it]!=high[it]})
+        // The X itself is stationary: the frames are mostly identical, only the satellite's path changes.
+        val changed=low.indices.count {low[it]!=high[it]}
+        assertTrue("Only the satellite may change ($changed px)",changed<low.size/20)
+        capture("buffering-orbit")
         compose.mainClock.autoAdvance=true
     }
 

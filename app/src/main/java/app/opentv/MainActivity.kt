@@ -54,6 +54,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.LocalOwnersProvider
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -352,6 +353,72 @@ private fun OpenTvApp(isTelevision: Boolean) {
     val settingsRoute=entry?.destination?.route in setOf(Routes.SETTINGS_HUB,Routes.EPG_SETTINGS,Routes.APP_SETTINGS,
         Routes.PROVIDERS,Routes.ADDONS,Routes.CHANNELS,Routes.WEB_MANAGER,Routes.PROFILES,Routes.PARENTAL,
         Routes.SYNC,Routes.REC_SETTINGS,Routes.ABOUT,Routes.EDIT_SOURCE)
+    val homeContent: @Composable () -> Unit = {
+        val guideSize by bootSettings.uiSize.collectAsState()
+        app.opentv.ui.theme.ZenoUiDensity(guideSize) {
+        MainScreen(
+            isTelevision = isTelevision,
+            hasSources = sourcesUi.sources.isNotEmpty(),
+            isSyncing = sourcesUi.syncing,
+            onPlayChannel = { channel -> navController.navigate(Routes.player(channel.id)) },
+            onOpenMovie = { movie ->
+                navController.navigate(Routes.movieDetail(movie.id))
+            },
+            onOpenSeries = { series ->
+                navController.navigate(Routes.seriesDetail(series.id))
+            },
+            onResume = { key, url, title ->
+                navController.navigate(
+                    Routes.vodPlayer(key, url, title, "OpenTV/0.1 (Android)"),
+                )
+            },
+            onAddSource = { navController.navigate(Routes.ADD_SOURCE) },
+            onRefresh = sourcesViewModel::refreshAll,
+            onOpenSearch = { navController.navigate(Routes.SEARCH) },
+            onOpenSettings = { navController.navigate(Routes.SETTINGS_HUB) },
+            onOpenGuideSettings = {
+                liveSession.keepPlayingInSettings=true
+                liveSession.returnToGuide()
+                navController.navigate(Routes.EPG_SETTINGS)
+            },
+            onOpenProfiles = { navController.navigate(Routes.PROFILES) },
+            onPlayRecording = { rec ->
+                // A NAS recording plays straight off its smb:// locator and a USB one off
+                // its content:// document URI (Media3 reads both); an internal one through
+                // a file:// uri. An internal recording that's still capturing plays through
+                // the tail-following optvrec:// source, so it can be watched as it records
+                // with no second connection to the provider. All go through the VOD player.
+                val stillRecording = rec.status == app.opentv.data.model.RecordingStatus.RECORDING
+                // Internal and NAS in-progress recordings are both tail-followable via the
+                // growing source; USB (content://) isn't.
+                val growable = !app.opentv.recording.RecordingStorage.isContent(rec.filePath) &&
+                    !app.opentv.recording.RecordingStorage.isUsbPlaceholder(rec.filePath)
+                val url = when {
+                    stillRecording && growable -> "optvrec://${rec.id}"
+                    app.opentv.recording.SmbClient.isSmb(rec.filePath) -> rec.filePath
+                    app.opentv.recording.RecordingStorage.isContent(rec.filePath) -> rec.filePath
+                    else -> android.net.Uri.fromFile(java.io.File(rec.filePath)).toString()
+                }
+                navController.navigate(
+                    Routes.vodPlayer(
+                        key = "rec:${rec.id}",
+                        url = url,
+                        title = rec.title,
+                        ua = rec.userAgent,
+                    ),
+                )
+            },
+            onPlayCatchup = { key, url, title, ua ->
+                // Catch-up is a seekable archive stream — plays through the VOD player.
+                navController.navigate(Routes.vodPlayer(key, url, title, ua))
+            },
+            activeProfileName = activeProfileName,
+        )
+        }
+    }
+    val saveableHomeState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val homeEntry = remember(entry) { runCatching { navController.getBackStackEntry(Routes.HOME) }.getOrNull() }
+    val hostHome = homeEntry != null && (isHome || isPlayer)
     androidx.compose.runtime.CompositionLocalProvider(app.opentv.ui.player.LocalLiveVideoStage provides videoStage,
         androidx.compose.ui.platform.LocalDensity provides if(settingsRoute) app.opentv.ui.theme.unscaledUiDensity() else androidx.compose.ui.platform.LocalDensity.current) {
     Box(Modifier.fillMaxSize()) {
@@ -381,67 +448,8 @@ private fun OpenTvApp(isTelevision: Boolean) {
             }
 
             composable(Routes.HOME) {
-                val guideSize by bootSettings.uiSize.collectAsState()
-                app.opentv.ui.theme.ZenoUiDensity(guideSize) {
-                MainScreen(
-                    isTelevision = isTelevision,
-                    hasSources = sourcesUi.sources.isNotEmpty(),
-                    isSyncing = sourcesUi.syncing,
-                    onPlayChannel = { channel -> navController.navigate(Routes.player(channel.id)) },
-                    onOpenMovie = { movie ->
-                        navController.navigate(Routes.movieDetail(movie.id))
-                    },
-                    onOpenSeries = { series ->
-                        navController.navigate(Routes.seriesDetail(series.id))
-                    },
-                    onResume = { key, url, title ->
-                        navController.navigate(
-                            Routes.vodPlayer(key, url, title, "OpenTV/0.1 (Android)"),
-                        )
-                    },
-                    onAddSource = { navController.navigate(Routes.ADD_SOURCE) },
-                    onRefresh = sourcesViewModel::refreshAll,
-                    onOpenSearch = { navController.navigate(Routes.SEARCH) },
-                    onOpenSettings = { navController.navigate(Routes.SETTINGS_HUB) },
-                    onOpenGuideSettings = {
-                        liveSession.keepPlayingInSettings=true
-                        liveSession.returnToGuide()
-                        navController.navigate(Routes.EPG_SETTINGS)
-                    },
-                    onOpenProfiles = { navController.navigate(Routes.PROFILES) },
-                    onPlayRecording = { rec ->
-                        // A NAS recording plays straight off its smb:// locator and a USB one off
-                        // its content:// document URI (Media3 reads both); an internal one through
-                        // a file:// uri. An internal recording that's still capturing plays through
-                        // the tail-following optvrec:// source, so it can be watched as it records
-                        // with no second connection to the provider. All go through the VOD player.
-                        val stillRecording = rec.status == app.opentv.data.model.RecordingStatus.RECORDING
-                        // Internal and NAS in-progress recordings are both tail-followable via the
-                        // growing source; USB (content://) isn't.
-                        val growable = !app.opentv.recording.RecordingStorage.isContent(rec.filePath) &&
-                            !app.opentv.recording.RecordingStorage.isUsbPlaceholder(rec.filePath)
-                        val url = when {
-                            stillRecording && growable -> "optvrec://${rec.id}"
-                            app.opentv.recording.SmbClient.isSmb(rec.filePath) -> rec.filePath
-                            app.opentv.recording.RecordingStorage.isContent(rec.filePath) -> rec.filePath
-                            else -> android.net.Uri.fromFile(java.io.File(rec.filePath)).toString()
-                        }
-                        navController.navigate(
-                            Routes.vodPlayer(
-                                key = "rec:${rec.id}",
-                                url = url,
-                                title = rec.title,
-                                ua = rec.userAgent,
-                            ),
-                        )
-                    },
-                    onPlayCatchup = { key, url, title, ua ->
-                        // Catch-up is a seekable archive stream — plays through the VOD player.
-                        navController.navigate(Routes.vodPlayer(key, url, title, ua))
-                    },
-                    activeProfileName = activeProfileName,
-                )
-                }
+                // Content is hosted outside the NavHost (RetainedHome below) so the Guide stays
+                // composed under fullscreen playback and Back returns without rebuilding it.
             }
 
             composable(Routes.PROFILES) {
@@ -624,6 +632,11 @@ private fun OpenTvApp(isTelevision: Boolean) {
             }
         }
 
+        if (hostHome && homeEntry != null) androidx.compose.runtime.key(homeEntry.id) {
+            homeEntry.LocalOwnersProvider(saveableHomeState) {
+                app.opentv.ui.channels.RetainedGuideHost(visible = isHome, content = homeContent)
+            }
+        }
         app.opentv.ui.player.LiveVideoSurface(
             videoStage, liveSession.controller.player.takeUnless { liveSession.hostBackgrounded },
             isPlayer, isHome, resizeMode,

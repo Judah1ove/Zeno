@@ -1,0 +1,87 @@
+name: XENO TV
+
+on:
+  push:
+    branches: [xeno-tv]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Build APKs
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.XENO_KEYSTORE_B64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Sideload builds must keep one signature so updates install over the previous build.
+      # Preferred: a private keystore in repository secrets (never committed). Fallback: the
+      # runner's debug key, persisted in the Actions cache.
+      - name: Restore cached signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: xeno-tv-signing-v1
+
+      - name: Use release keystore from secrets
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.XENO_KEYSTORE_B64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/xeno.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/xeno.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=${{ secrets.XENO_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=${{ secrets.XENO_KEY_ALIAS }}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${{ secrets.XENO_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble release (R8, non-debuggable) and debug
+        run: ./gradlew assembleRelease assembleDebug --stacktrace
+
+      - name: Name APKs
+        run: |
+          mkdir -p dist
+          V=$(grep -m1 'versionName' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
+          cp app/build/outputs/apk/release/*.apk "dist/XENO-TV-$V-release.apk"
+          cp app/build/outputs/apk/debug/*.apk "dist/XENO-TV-$V-debug.apk"
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xeno-tv-apks
+          path: dist/*.apk
+          if-no-files-found: error
+
+  tests:
+    name: Unit and UI regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run tests
+        run: ./gradlew testDebugUnitTest --continue --stacktrace
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: ignore

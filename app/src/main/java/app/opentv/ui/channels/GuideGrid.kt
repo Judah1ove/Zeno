@@ -63,6 +63,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -105,7 +109,8 @@ internal fun GuideGrid(
     presentation: GuidePresentation? = null,
 ) {
     val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
-    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    // Hidden under fullscreen playback counts as unfocused: never restore or steal focus then.
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused && LocalGuideVisible.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     // Standalone fixtures use this fallback; Home supplies the prepared worker snapshot.
     val model = presentation ?: remember(rows, windowStartMillis, nowMillis) {
@@ -319,7 +324,11 @@ internal fun GuideGrid(
                                     }
                                 }
                                 Row(Modifier.fillMaxWidth().height(rowHeight).semantics { isTraversalGroup = true }.testTag("guide-row-${row.primary.id}")) {
-                                    Row(Modifier.testTag("guide-channel-${row.primary.id}").width(channelWidth).fillMaxHeight()
+                                    // One accessibility node per channel identity instead of three. Accessibility
+                                    // services (TCL launchers keep one enabled) re-sort every node on each frame.
+                                    Row(Modifier.testTag("guide-channel-${row.primary.id}")
+                                        .clearAndSetSemantics { text = AnnotatedString(label.name); contentDescription = label.number }
+                                        .width(channelWidth).fillMaxHeight()
                                         .zenoMenuSurface(radius = 0.dp, channel = true).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(label.number, color = GuideStyle.channelText, fontSize = 14.sp, modifier = Modifier.width(40.dp), maxLines = 1)
                                         GuideChannelLogo(row.primary.logoUrl, 28.dp, pauseLogos)
@@ -446,7 +455,7 @@ internal fun ChannelList(
     val internalRestore=remember { androidx.compose.ui.focus.FocusRequester() }
     val restore=programmeFocusRequester ?: internalRestore
     val inputMode=androidx.compose.ui.platform.LocalInputModeManager.current
-    val windowFocused=androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val windowFocused=androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused && LocalGuideVisible.current
     val targetIndex = model.channelIndices[restoreChannelId] ?: model.rowIndices[selectedKey] ?: 0
     val latest by androidx.compose.runtime.rememberUpdatedState(model)
     var selected by remember { mutableStateOf(rows.getOrNull(targetIndex)?.key) }

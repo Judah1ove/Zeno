@@ -214,8 +214,9 @@ fun HomeScreen(
     LaunchedEffect(restoreGuideFocus) {
         if (restoreGuideFocus) { focusEpoch++; restoreGuideFocus = false }
     }
-    LaunchedEffect(rows.isNotEmpty()) {
-        if (rows.isEmpty()) { withFrameNanos { }; runCatching { emptyFocusRequester.requestFocus() } }
+    val guideVisible = LocalGuideVisible.current
+    LaunchedEffect(rows.isNotEmpty(), guideVisible) {
+        if (rows.isEmpty() && guideVisible) { withFrameNanos { }; runCatching { emptyFocusRequester.requestFocus() } }
     }
 
     // Re-evaluate "now" once a minute so progress bars advance without leaving the screen.
@@ -230,8 +231,9 @@ fun HomeScreen(
     // Keep both valid as the list changes (e.g. switching category): stay on the same channel if
     // it's still present, otherwise fall back to the top of the new list.
     var widenedForReturn by remember { mutableStateOf(false) }
-    LaunchedEffect(rows, windowStart) {
-        if (rows.isEmpty()) return@LaunchedEffect
+    // Re-run on return from fullscreen: the Guide stays composed underneath playback now.
+    LaunchedEffect(rows, windowStart, guideVisible) {
+        if (rows.isEmpty() || !guideVisible) return@LaunchedEffect
         if(liveSession.returnChannelId!=null) {
             val liveNow=System.currentTimeMillis()
             viewModel.guideToNow()
@@ -344,7 +346,7 @@ fun HomeScreen(
         liveSession.returnToGuide()
         onOpenSettings()
     }
-    androidx.activity.compose.BackHandler { backToPlayback() }
+    androidx.activity.compose.BackHandler(enabled = guideVisible) { backToPlayback() }
     val backPress=remember { app.opentv.ui.player.RemoteOkPress() }
     var backTimer by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     DisposableEffect(Unit) {onDispose {backTimer?.cancel();backPress.cancel()}}
@@ -504,11 +506,7 @@ fun HomeScreen(
                                 .clipToBounds()
                                 .padding(vertical = 16.dp),
                         ) {
-                            Text(
-                                "Zeno", color = GuideStyle.logoLettering,
-                                style = MaterialTheme.typography.headlineMedium,
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                            )
+                            app.opentv.ui.theme.XenoWordmark(Modifier.padding(horizontal = 20.dp).height(40.dp))
                             Spacer(Modifier.height(12.dp))
                             // Categories and app destinations share this temporary menu.
 

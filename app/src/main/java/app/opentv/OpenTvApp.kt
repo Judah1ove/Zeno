@@ -65,7 +65,10 @@ class OpenTvApp : Application(), ImageLoaderFactory {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         app.opentv.core.StabilityDiagnostics.record("memory_trim", level.toLong())
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) createdImageLoader?.memoryCache?.clear()
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            createdImageLoader?.memoryCache?.clear()
+            app.opentv.ui.theme.trimXenoArtwork()
+        }
         flushDiagnostics()
     }
 

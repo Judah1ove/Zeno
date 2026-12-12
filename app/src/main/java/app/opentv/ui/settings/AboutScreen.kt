@@ -77,7 +77,7 @@ fun AboutScreen(onBack: () -> Unit) {
         Spacer(Modifier.height(SettingsMetrics.gap))
 
         Section(stringResource(R.string.about_version)) {
-            Text("Zeno ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+            Text("XENO TV ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(

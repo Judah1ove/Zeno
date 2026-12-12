@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Copyright (C) 2026 The OpenTV Contributors. GPL-3.0-or-later. Zeno identity; OpenTV GPL copyright and attribution remain in source and About. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
- android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
- <group android:translateX="28" android:translateY="25" android:scaleX="0.85" android:scaleY="0.85"><path android:pathData="M48,6 C12,-8 -8,30 6,54 C18,72 45,66 54,48 C25,65 13,32 33,18 C41,12 49,16 54,22 C51,13 50,10 48,6 Z"><aapt:attr name="android:fillColor"><gradient android:startX="0" android:startY="0" android:endX="0" android:endY="65" android:type="linear">
- <item android:offset="0" android:color="#A60020"/><item android:offset="0.6" android:color="#F02058"/><item android:offset="1" android:color="#FFA6AD"/>
- </gradient></aapt:attr></path></group></vector>

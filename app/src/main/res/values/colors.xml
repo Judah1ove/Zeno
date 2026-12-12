@@ -2,4 +2,7 @@
 <resources>
     <color name="window_background">#FF020D16</color>
     <color name="accent">#FF39CEFF</color>
+    <color name="launcher_bg_purple">#FF0B0812</color>
+    <color name="launcher_bg_red">#FF0D0709</color>
+    <color name="launcher_bg_blue">#FF020D16</color>
 </resources>

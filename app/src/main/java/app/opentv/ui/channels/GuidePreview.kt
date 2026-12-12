@@ -173,11 +173,7 @@ private fun GuidePreviewContent(row: ChannelsViewModel.Row?, programme: app.open
             Spacer(Modifier.width(if (compact) 14.dp else 21.dp))
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 Row(Modifier.align(Alignment.TopEnd), verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.foundation.Canvas(Modifier.size(34.dp)) {
-                        drawPath(app.opentv.ui.startup.zenoCrescentPath(size.width / 60f),
-                            GuideStyle.logoBrush)
-                    }
-                    Text(" Zeno", color = GuideStyle.logoLettering, fontSize = 29.sp, fontWeight = FontWeight.Medium)
+                    app.opentv.ui.theme.XenoWordmark(Modifier.height(if (compact) 34.dp else 42.dp))
                     if (!compact) {
                         Spacer(Modifier.width(18.dp))
                         Box(Modifier.width(1.dp).height(40.dp).background(GuideStyle.muted))

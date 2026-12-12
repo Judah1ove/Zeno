@@ -38,7 +38,7 @@ object LauncherIcons {
             }
         } catch(error: RuntimeException) {
             android.util.Log.e("ZenoLauncher","Launcher icon could not be updated",error)
-            StatusBus.set("The launcher icon could not be updated. Reopen Zeno to retry.")
+            StatusBus.set("The launcher icon could not be updated. Reopen XENO TV to retry.")
         }
     }
 }

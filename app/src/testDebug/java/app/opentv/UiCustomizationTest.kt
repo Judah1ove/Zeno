@@ -108,7 +108,7 @@ class UiCustomizationTest {
                 compose.waitForIdle()
                 val artwork=compose.onNodeWithTag("guide-programme-artwork").fetchSemanticsNode().boundsInRoot
                 val preview=compose.onNodeWithTag("guide-preview-video").fetchSemanticsNode().boundsInRoot
-                val branding=compose.onNodeWithText(" Zeno").fetchSemanticsNode().boundsInRoot
+                val branding=compose.onNodeWithContentDescription("XENO TV").fetchSemanticsNode().boundsInRoot
                 if(artwork.top<branding.bottom) overlaps+="$size $orientation artwork=$artwork branding=$branding"
                 val ratio=if(orientation==AppSettings.PosterOrientation.VERTICAL) 2f/3f else 16f/9f
                 assertEquals("$size $orientation",ratio,artwork.width/artwork.height,.025f)

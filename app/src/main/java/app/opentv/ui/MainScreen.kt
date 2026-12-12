@@ -311,18 +311,9 @@ private fun NavRail(
             Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PlayerZenoMark(Modifier.size(34.dp))
-            if (expanded) {
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "Zeno",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            // Collapsed: the orbital X. Expanded: the full XENO TV wordmark.
+            if (expanded) app.opentv.ui.theme.XenoWordmark(Modifier.height(34.dp))
+            else app.opentv.ui.theme.XenoMark(Modifier.size(34.dp))
         }
         Spacer(Modifier.height(8.dp))
 

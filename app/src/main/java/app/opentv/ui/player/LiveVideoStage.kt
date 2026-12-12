@@ -29,7 +29,10 @@ val LocalLiveVideoStage=staticCompositionLocalOf<LiveVideoStage?> {null}
 @Composable
 fun LiveVideoSurface(stage:LiveVideoStage,player:ExoPlayer?,fullscreen:Boolean,home:Boolean,resizeMode:Int) {
     val density=LocalDensity.current
-    val progress by animateFloatAsState(if(fullscreen) 1f else 0f,tween(180),label="live-video-bounds")
+    // Snap between preview and fullscreen. Animating the bounds resized the SurfaceView on every
+    // frame for 180 ms (a relayout plus a surface geometry transaction per frame), which stuttered on
+    // low-end TV hardware exactly while the Guide was coming back. One resize per transition.
+    val progress = if(fullscreen) 1f else 0f
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val full=Rect(0f,0f,constraints.maxWidth.toFloat(),constraints.maxHeight.toFloat())
         val preview=stage.previewBounds.takeIf {it.width>0f} ?: full

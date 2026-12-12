@@ -30,12 +30,12 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], qualifiers = "w960dp-h540dp-land-mdpi", application = Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PremiumSettingsTest {
-    @Test fun `branding is Zeno across supported resource locales while GPL attribution remains`() {
+    @Test fun `branding is XENO TV across supported resource locales while GPL attribution remains`() {
         for (tag in listOf("en", "fr", "es", "ar", "de")) {
             val config = android.content.res.Configuration(compose.activity.resources.configuration)
             config.setLocale(java.util.Locale.forLanguageTag(tag))
             val context = compose.activity.createConfigurationContext(config)
-            assertEquals("Zeno", context.getString(R.string.app_name))
+            assertEquals("XENO TV", context.getString(R.string.app_name))
             assertFalse(context.getString(R.string.onboarding_add_provider_desc).contains("OpenTV"))
         }
         assertTrue(compose.activity.getString(R.string.zeno_upstream_attribution).contains("OpenTV"))

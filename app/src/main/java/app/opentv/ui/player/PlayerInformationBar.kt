@@ -108,8 +108,7 @@ internal fun PlayerInformationBar(channel: Channel?, programme: Programme?, cate
             }
             Spacer(Modifier.width(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PlayerZenoMark(Modifier.size(if (compact) 24.dp else 30.dp))
-                Text(" Zeno", color = app.opentv.ui.theme.ThemeRuntime.palette.text, fontSize = if (compact) 23.sp else 29.sp, letterSpacing = 0.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium)
+                app.opentv.ui.theme.XenoWordmark(Modifier.height(if (compact) 30.dp else 38.dp))
                 if (!compact) {
                     Spacer(Modifier.width(16.dp))
                     Box(Modifier.width(.7.dp).height(39.dp).background(PlayerMuted))
@@ -125,12 +124,7 @@ internal fun PlayerInformationBar(channel: Channel?, programme: Programme?, cate
 }
 
 @Composable
-internal fun PlayerZenoMark(modifier: Modifier) {
-    Canvas(modifier) {
-        drawPath(app.opentv.ui.startup.zenoCrescentPath(size.width / 60f),
-            app.opentv.ui.channels.GuideStyle.logoBrush)
-    }
-}
+internal fun PlayerZenoMark(modifier: Modifier) = app.opentv.ui.theme.XenoMark(modifier)
 
 internal data class PlayerMenuAction(val label: String, val onClick: () -> Unit)
 

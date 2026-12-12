@@ -95,8 +95,7 @@ fun SettingsHubScreen(onBack: () -> Unit, content: @Composable (SettingsSection,
         GuideAmbient(Modifier.fillMaxSize())
         Column(Modifier.fillMaxSize().padding(horizontal = SettingsMetrics.inset, vertical = SettingsMetrics.gap)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).testTag("settings-header"), verticalAlignment = Alignment.CenterVertically) {
-                PlayerZenoMark(Modifier.size(26.dp))
-                Text(" Zeno", color = app.opentv.ui.theme.ThemeRuntime.palette.text, fontSize = 23.sp, fontWeight = FontWeight.Medium)
+                app.opentv.ui.theme.XenoWordmark(Modifier.height(32.dp))
                 Box(Modifier.padding(horizontal = 20.dp).width(1.dp).height(34.dp).background(GuideStyle.muted))
                 Text(stringResource(R.string.nav_settings), color = GuideStyle.muted, fontSize = 18.sp)
                 Spacer(Modifier.weight(1f))

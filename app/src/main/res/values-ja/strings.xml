@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- OpenTV UI translation. Auto-assembled; English fallback for any gap. -->
 <resources>
-    <string name="app_name">Zeno</string>
+    <string name="app_name">XENO TV</string>
     <string name="common_done">完了</string>
     <string name="common_cancel">キャンセル</string>
     <string name="common_back">戻る</string>

@@ -18,6 +18,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -117,6 +118,8 @@ class PlayerController(
     private var requestGeneration = 0L
     private var switchJob: Job? = null
     private var restartJob: Job? = null
+    private var stallJob: Job? = null
+    private var stallRestarts = 0
     private var current: Request? = null
     private var consecutiveFailures = 0
 
@@ -182,7 +185,10 @@ class PlayerController(
             .build()
     }
 
-    val player: ExoPlayer = ExoPlayer.Builder(context)
+    val player: ExoPlayer = ExoPlayer.Builder(context,
+        // TV SoCs often list a hardware decoder that then fails on a given IPTV stream (interlaced
+        // MPEG-2/H.264, odd HEVC profiles). Fall back to the next decoder instead of erroring out.
+        DefaultRenderersFactory(context).setEnableDecoderFallback(true))
         .setSeekBackIncrementMs(SEEK_INCREMENT_MILLIS)
         .setSeekForwardIncrementMs(SEEK_INCREMENT_MILLIS)
         .setMediaSourceFactory(
@@ -225,6 +231,8 @@ class PlayerController(
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (released) return
+                    if (playbackState == Player.STATE_BUFFERING) watchForStall() else stallJob?.cancel()
+                    if (playbackState == Player.STATE_READY) stallRestarts = 0
                     app.opentv.core.StabilityDiagnostics.record("player_state", playbackState.toLong(), requestGeneration)
                     val title = current?.title.orEmpty()
                     _state.value = when (playbackState) {
@@ -241,7 +249,16 @@ class PlayerController(
 
                 override fun onPlayerError(error: PlaybackException) {
                     if (released) return
+                    stallJob?.cancel()
                     val generation = requestGeneration
+                    // A live HLS/DASH stream that fell behind its window is not a failure: jump back
+                    // to the live edge on the same media item, without counting it or showing an error.
+                    if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && current?.isLive == true) {
+                        app.opentv.core.StabilityDiagnostics.record("player_behind_live_window", 0, generation)
+                        seekToDefaultPosition()
+                        prepare()
+                        return
+                    }
                     app.opentv.core.StabilityDiagnostics.record("player_error", error.errorCode.toLong(), generation)
                     consecutiveFailures++
                     val request = current
@@ -373,10 +390,31 @@ class PlayerController(
         return 0
     }
 
+    /**
+     * A live stream that stays in BUFFERING without ever raising an error (the provider keeps the
+     * socket open but stops sending) would otherwise spin forever. Restart it on the same request.
+     */
+    private fun watchForStall() {
+        val request = current ?: return
+        if (!request.isLive) return
+        val generation = requestGeneration
+        stallJob?.cancel()
+        stallJob = scope.launch {
+            delay(STALL_RESTART_MILLIS)
+            if (released || requestGeneration != generation || current != request) return@launch
+            if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) return@launch
+            if (stallRestarts >= MAX_AUTO_RESTARTS) return@launch
+            stallRestarts++
+            app.opentv.core.StabilityDiagnostics.record("player_stall_restart", stallRestarts.toLong(), generation)
+            play(request, debounce = false, automaticRetry = true)
+        }
+    }
+
     /** Invalidate delayed switches/retries without clearing a retained media item. */
     fun cancelPendingPlayback() {
         requestGeneration++
         restartJob?.cancel()
+        stallJob?.cancel()
         switchJob?.cancel()
     }
 
@@ -413,6 +451,7 @@ class PlayerController(
         const val MAX_LOAD_RETRIES = 5
         const val MAX_AUTO_RESTARTS = 3
         const val AUTO_RESTART_DELAY_MILLIS = 1_500L
+        const val STALL_RESTART_MILLIS = 20_000L
 
         /**
          * Larger than ExoPlayer's defaults. IPTV sources are much twitchier than a CDN, and a

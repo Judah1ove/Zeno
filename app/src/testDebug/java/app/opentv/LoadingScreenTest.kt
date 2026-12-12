@@ -69,11 +69,15 @@ class LoadingScreenTest {
             val corner=image.getPixel(0,0)
             assertTrue("Background follows the current palette",if(lightMode) android.graphics.Color.red(corner)>220 else android.graphics.Color.red(corner)<40)
             val letter=compose.onNodeWithTag("startup-lettering").fetchSemanticsNode().boundsInRoot
-            val expected=if(lightMode) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            val background=image.getPixel(letter.left.toInt().coerceAtLeast(0),letter.top.toInt().coerceAtLeast(0))
             var matching=0
             for(y in letter.top.toInt() until letter.bottom.toInt().coerceAtMost(image.height))
-                for(x in letter.left.toInt() until letter.right.toInt().coerceAtMost(image.width)) if(image.getPixel(x,y)==expected) matching++
-            assertTrue("Theme lettering must render",matching>100)
+                for(x in letter.left.toInt() until letter.right.toInt().coerceAtMost(image.width)) {
+                    val c=image.getPixel(x,y)
+                    if(kotlin.math.abs(android.graphics.Color.red(c)-android.graphics.Color.red(background))+
+                        kotlin.math.abs(android.graphics.Color.blue(c)-android.graphics.Color.blue(background))>60) matching++
+                }
+            assertTrue("XENO TV wordmark must render",matching>100)
             System.getenv("ZENO_SCREENSHOT_DIR")?.let {File(it,"loading-theme-${if(lightMode) "light-test" else "dark-test"}.png").outputStream().use {out->image.compress(Bitmap.CompressFormat.PNG,100,out)}}
             image.recycle()
         }
@@ -88,10 +92,9 @@ class LoadingScreenTest {
             parser.next()
         }
         parser.close()
-        val original=androidx.core.graphics.PathParser.createPathFromPathData(data!!)!!
-        val difference=android.graphics.Path()
-        difference.op(original,zenoCrescentPath(1f).asAndroidPath(),android.graphics.Path.Op.XOR)
-        assertTrue("Logo contour must remain exactly the same",difference.isEmpty)
+        val silhouette=androidx.core.graphics.PathParser.createPathFromPathData(data!!)!!
+        val bounds=android.graphics.RectF();silhouette.computeBounds(bounds,true)
+        assertTrue("Notification silhouette of the orbital X must fill the icon",bounds.width()>18f && bounds.height()>14f)
         var retries=0;var exits=0
         compose.setContent {ZenoStartupGate(StartupMilestone.SOURCE_QUERY_READY,"Fixture read failed",{retries++},{exits++})}
         for(label in listOf("Retry","Close")) {

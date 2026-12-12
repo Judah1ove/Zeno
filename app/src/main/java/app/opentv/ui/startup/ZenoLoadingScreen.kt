@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -64,26 +65,23 @@ internal fun ZenoLoadingScreen(progressPercent: Int, showWordmark: Boolean = tru
         }, contentAlignment = Alignment.Center) {
         LoadingBackdrop(colors.background, colors.primary)
         val markSize = (maxWidth * .135f).coerceAtMost(maxHeight * .25f)
-        val density = LocalDensity.current
-        val path = remember(markSize, density) { with(density) { zenoCrescentPath(markSize.toPx() / 60f) } }
+        // ALT1 startup logo: the full XENO TV wordmark, theme-matched. Progress is a slim accent bar
+        // underneath; the logo itself never moves or rescales while loading.
+        val logoWidth = (maxWidth * .42f).coerceAtMost(maxHeight * .42f * app.opentv.ui.theme.XENO_WORDMARK_ASPECT)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("startup-logo")) {
-                Canvas(Modifier.size(markSize).testTag("startup-crescent")) {
-                    drawPath(path, lerp(colors.background, colors.primary, .15f))
-                    if (illumination >= 1f) drawPath(path, logoBrush)
-                    else if (illumination > 0f) clipPath(path) {
-                        // Counter-clockwise around the crescent, from its upper tip to lower tip.
-                        // Clipping preserves every original contour at all intermediate values.
-                        val radius = size.maxDimension * 1.5f
-                        val center = Offset(size.width / 2, size.width * 32f / 60f)
-                        drawArc(logoBrush, -22f, -304f * illumination, true,
-                            topLeft = center - Offset(radius, radius), size = Size(radius * 2, radius * 2))
-                    }
-                }
-                if(showWordmark) Text(" Zeno", color = colors.onBackground, fontSize = (markSize.value * 29f / 34f).sp, lineHeight = (markSize.value * 72f / 68f).sp,
-                    letterSpacing = 0.sp, fontWeight = FontWeight.Medium, modifier = Modifier.testTag("startup-lettering"))
+            Box(Modifier.testTag("startup-logo")) {
+                app.opentv.ui.theme.XenoWordmark(Modifier.width(logoWidth).then(if (showWordmark) Modifier.testTag("startup-lettering") else Modifier))
             }
-            if(detailLine!=null) { Spacer(Modifier.height(markSize * .04f))
+            if (measuredProgress) {
+                Spacer(Modifier.height(markSize * .22f))
+                val track = lerp(colors.background, colors.primary, .15f)
+                Canvas(Modifier.width(logoWidth * .6f).height(4.dp).testTag("startup-crescent")) {
+                    val radius = CornerRadius(size.height / 2)
+                    drawRoundRect(track, cornerRadius = radius)
+                    if (illumination > 0f) drawRoundRect(colors.primary, size = Size(size.width * illumination, size.height), cornerRadius = radius)
+                }
+            }
+            if(detailLine!=null) { Spacer(Modifier.height(markSize * .12f))
             Text(if(measuredProgress) detailLine.replaceFirst("$percent%", "${kotlin.math.round(illumination*100).toInt()}%") else detailLine, color = colors.onSurfaceVariant, fontSize = (markSize.value * .18f).sp,
                 modifier = Modifier.testTag("startup-percentage")) }
         }

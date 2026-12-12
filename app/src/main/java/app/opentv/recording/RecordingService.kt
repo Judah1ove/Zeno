@@ -263,7 +263,7 @@ class RecordingService : Service() {
             else -> getString(R.string.rec_notification_many, count)
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Zeno")
+            .setContentTitle("XENO TV")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_opentv_logo)
             .setOngoing(true)
