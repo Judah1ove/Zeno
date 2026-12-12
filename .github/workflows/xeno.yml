@@ -2,7 +2,7 @@ name: XENO TV
 
 on:
   push:
-    branches: [xeno-tv]
+    branches: [xeno-tv, xeno-baseline]
   workflow_dispatch:
 
 permissions:
@@ -76,7 +76,17 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - name: Run tests
-        run: ./gradlew testDebugUnitTest --continue --stacktrace
+        run: |
+          # Print each failure's reason in the job log (report artifacts need a GitHub login).
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/test-logging.gradle <<'GRADLE'
+          allprojects {
+              tasks.withType(Test).configureEach {
+                  testLogging { events "failed"; exceptionFormat "full"; showCauses true; showStackTraces true }
+              }
+          }
+          GRADLE
+          ./gradlew testDebugUnitTest --continue --stacktrace
       - if: always()
         uses: actions/upload-artifact@v4
         with:
