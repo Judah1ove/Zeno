@@ -13,6 +13,16 @@ import kotlinx.coroutines.ensureActive
 private const val DAY = 86_400_000L
 private const val HALF_HOUR = 1_800_000L
 
+/** A fixed-size list whose items are computed on first access and then kept. */
+internal class LazyRows<T : Any>(override val size: Int, private val compute: (Int) -> T) : AbstractList<T>() {
+    private val items = arrayOfNulls<Any>(size)
+    @Suppress("UNCHECKED_CAST")
+    override fun get(index: Int): T {
+        (items[index] as T?)?.let { return it }
+        return compute(index).also { items[index] = it }
+    }
+}
+
 @Immutable
 internal class GuideSchedule(val slots: List<GuideSlot>) {
     fun indexAt(time: Long): Int = slots.firstEndingAfter(time).coerceAtMost(slots.lastIndex)
@@ -75,17 +85,16 @@ internal fun guidePresentation(
     val sameWindow = previous?.takeIf { it.start == start }
     val sameRows = sameWindow?.takeIf { it.rows === rows }
     val empty = GuideSchedule(guideSlots(emptyList(), start, end))
-    val schedules = sameRows?.schedules ?: rows.mapIndexed { i, row ->
-        if (i % 64 == 0) checkCancelled()
-        if (row.programmes.isEmpty()) empty else {
-            val oldIndex = sameWindow?.rowIndices?.get(row.key)
-            if (oldIndex != null && sameWindow.rows[oldIndex].programmes === row.programmes)
-                sameWindow.schedules[oldIndex]
-            else GuideSchedule(guideSlots(row.programmes, start, end))
-        }
+    // Big providers have 20k+ channels. Building every row's day of slots and labels up front
+    // held tens of MB per snapshot (two snapshots live during a rebuild) and pushed 192 MB TV
+    // heaps into OutOfMemoryError. Rows are now built when first shown and then kept.
+    // The lambdas must not capture [previous]: each snapshot would then pin the one before it.
+    val schedules = sameRows?.schedules ?: LazyRows(rows.size) { i ->
+        val row = rows[i]
+        if (row.programmes.isEmpty()) empty else GuideSchedule(guideSlots(row.programmes, start, end))
     }
-    val labels = rows.mapIndexed { i, row ->
-        if (i % 64 == 0) checkCancelled()
+    val labels = LazyRows(rows.size) { i ->
+        val row = rows[i]
         val current = row.now?.takeIf { it.isLiveAt(now) } ?: row.programmes.firstOrNull { it.isLiveAt(now) }
         val next = row.next?.takeIf { it.startUtcMillis > now } ?: row.programmes.firstOrNull { it.startUtcMillis > now }
         GuideListLabels(row.primary.number?.toString().orEmpty(), row.primary.shownName,
@@ -94,6 +103,7 @@ internal fun guidePresentation(
             if (row.variants.size > 1) qualityLabel(row.variants.size) else null,
             current?.progressAt(now) ?: 0f)
     }
+    checkCancelled()
     return GuidePresentation(rows, start, end, now,
         sameWindow?.date ?: SimpleDateFormat("EEE MM/dd", locale).format(Date(start)),
         sameWindow?.timeLabels ?: List(48) { clock.formatGuideTime(start + it * HALF_HOUR, locale) },
