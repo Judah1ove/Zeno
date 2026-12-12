@@ -32,8 +32,22 @@ jobs:
       - name: Restore cached signing key
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: xeno-tv-signing-v1
+          path: ~/xeno-signing/xeno-sideload.jks
+          key: xeno-tv-signing-v2
+
+      - name: Use cached sideload key
+        if: env.HAS_KEYSTORE != 'true'
+        run: |
+          mkdir -p ~/xeno-signing
+          K=~/xeno-signing/xeno-sideload.jks
+          if [ ! -f "$K" ]; then
+            keytool -genkeypair -keystore "$K" -storepass xenotvsideload -keypass xenotvsideload \
+              -alias xeno -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=XENO TV sideload" -noprompt
+          fi
+          echo "KEYSTORE_PATH=$K" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=xenotvsideload" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=xeno" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=xenotvsideload" >> "$GITHUB_ENV"
 
       - name: Use release keystore from secrets
         if: env.HAS_KEYSTORE == 'true'
